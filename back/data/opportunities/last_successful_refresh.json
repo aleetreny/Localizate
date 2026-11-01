@@ -1,6 +1,6 @@
 {
   "status": "updated",
-  "refreshed_at_utc": "2026-10-01T11:47:09.436352Z",
+  "refreshed_at_utc": "2026-11-01T13:41:49.780697Z",
   "city_slug": "madrid",
   "operations": [
     "venta",
@@ -16,17 +16,17 @@
     {
       "transport": "browser_run",
       "status": "success",
-      "listing_count": 629,
-      "request_count": 24,
-      "browser_ms_used_total": 64878
+      "listing_count": 641,
+      "request_count": 22,
+      "browser_ms_used_total": 48067
     }
   ],
-  "request_count": 24,
-  "browser_ms_used_total": 64878,
-  "listing_count": 629,
-  "reused_context_count": 611,
-  "new_or_relocated_count": 18,
-  "removed_count": 11,
-  "street_precision_count": 368,
-  "section_key_count": 360
+  "request_count": 22,
+  "browser_ms_used_total": 48067,
+  "listing_count": 641,
+  "reused_context_count": 528,
+  "new_or_relocated_count": 113,
+  "removed_count": 58,
+  "street_precision_count": 329,
+  "section_key_count": 322
 }
