@@ -1,1 +1,4 @@
 front/public/data/map/historical/hex-composition.json filter=lfs diff=lfs merge=lfs -text
+
+workers/opportunity-geocode/assets/*.json linguist-generated=true
+front/public/data/** linguist-generated=true

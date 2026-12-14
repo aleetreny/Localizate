@@ -25,6 +25,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Check addresses against the municipal directory
+        run: node --experimental-strip-types --test workers/opportunity-geocode/test.mjs
+
       - name: Validate Cloudflare credentials
         run: |
           missing=0

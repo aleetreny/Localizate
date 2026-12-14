@@ -2,3 +2,8 @@ name = "localizate-opportunity-geocode"
 main = "src/index.ts"
 compatibility_date = "2026-04-16"
 workers_dev = true
+
+[assets]
+directory = "./assets"
+binding = "ASSETS"
+run_worker_first = true
