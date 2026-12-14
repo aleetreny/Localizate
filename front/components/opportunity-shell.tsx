@@ -133,6 +133,17 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
   const activeSearch = useRef<AbortController | null>(null);
   useEffect(() => () => activeSearch.current?.abort(), []);
   const detailCardRef = useRef<HTMLElement | null>(null);
+  const addressFeedbackRef = useRef<HTMLParagraphElement | null>(null);
+  useEffect(() => {
+    const { status } = addressSearchState;
+    if (status !== "success" && status !== "error") return;
+    if (status === "success" && window.matchMedia("(max-width: 720px)").matches) {
+      revealOnMobile(detailCardRef.current);
+      return;
+    }
+    // Enter can submit while the input is the last visible line of the panel.
+    addressFeedbackRef.current?.scrollIntoView({ block: "center" });
+  }, [addressSearchState]);
   const artifactsSignature = getOpportunityArtifactSignature(artifacts);
 
   useEffect(() => {
@@ -586,7 +597,6 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
         status: "success",
         message: "Dirección localizada. Ya puedes consultar la ficha de la zona.",
       });
-      revealOnMobile(detailCardRef.current);
     } catch {
       if (controller !== activeSearch.current || (controller.signal.aborted && controller.signal.reason !== "timeout")) return;
       setAddressSearchState({
@@ -687,7 +697,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
           </form>
 
           {addressSearchState.message ? (
-            <p role="status" className="address-search-feedback" data-status={addressSearchState.status}>
+            <p ref={addressFeedbackRef} role="status" className="address-search-feedback" data-status={addressSearchState.status}>
               {addressSearchState.message}
             </p>
           ) : (
