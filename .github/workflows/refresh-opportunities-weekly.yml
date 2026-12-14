@@ -122,6 +122,14 @@ jobs:
       - name: Validate frontend payload
         run: python back/scripts/validate_opportunity_refresh_outputs.py
 
+      - name: Set up Node for public data checks
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Check section assignments, continuity and map totals
+        run: node --experimental-strip-types --test front/tests/*.test.mjs
+
       - name: Detect opportunity refresh changes
         id: changes
         run: |

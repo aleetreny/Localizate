@@ -68,12 +68,18 @@ def train_and_score_survival_baseline(
         min_rows_test=min_rows_test,
     )
 
-    features = build_feature_frame(dataset)
-    scores = compute_linear_risk_score(features)
+    dataset = restrict_followup(dataset)
+    features = build_feature_frame(dataset, fill_missing=False)
+    features = features.fillna(fit_imputation(features, dataset.split))
+    train = features.loc[dataset.split.eq("train")]
+    scores = compute_linear_risk_score(features, reference_means=train.mean(), reference_stds=train.std(ddof=0))
     dataset["risk_score"] = scores
-    dataset["risk_percentile"] = dataset["risk_score"].rank(method="average", pct=True)
+    reference = np.sort(scores[dataset.split.eq("train")].to_numpy())
+    dataset["risk_percentile"] = np.searchsorted(reference, scores, side="right") / len(reference)
     dataset["risk_decile"] = np.ceil(dataset["risk_percentile"] * 10).clip(1, 10).astype(int)
-    dataset["risk_probability_12m"] = score_to_probability(dataset["risk_score"])
+    probabilities = calibrate_training_horizons(dataset, horizons=(6, 12, 24))
+    for horizon, prediction in probabilities.items():
+        dataset[f"risk_probability_{horizon}m"] = prediction
 
     metrics = {
         "policy": policy["policy"],
@@ -106,7 +112,7 @@ def train_and_score_survival_baseline(
             duration_col="duration_months",
             event_col="event_observed",
             score_col="risk_score",
-            prob_col="risk_probability_12m",
+            prob_col="risk_probability_{horizon}m",
             horizons=(6, 12, 24),
         ),
         "calibration": compute_calibration_summary(
@@ -117,6 +123,10 @@ def train_and_score_survival_baseline(
             duration_col="duration_months",
             horizon=12,
         ),
+    }
+    metrics["minimum_support"] = {
+        "valid": {"events": min_events_valid, "rows": min_rows_valid},
+        "test": {"events": min_events_test, "rows": min_rows_test},
     }
     metrics["quality_gate"] = evaluate_quality_gate(metrics)
 
@@ -134,13 +144,15 @@ def train_and_score_survival_baseline(
         "renta_imputation_level",
         "renta_carry_forward_years",
         "risk_score",
+        "risk_probability_6m",
         "risk_probability_12m",
+        "risk_probability_24m",
         "risk_percentile",
         "risk_decile",
         "split",
     ]
     dataset[[column for column in keep_columns if column in dataset.columns]].to_csv(resolved_scored, index=False)
-    resolved_metrics.write_text(json.dumps(_to_jsonable(metrics), ensure_ascii=False, indent=2), encoding="utf-8")
+    resolved_metrics.write_text(json.dumps(_to_jsonable(metrics), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     resolved_report.write_text(render_survival_baseline_report(metrics), encoding="utf-8")
 
     split_counts = metrics["split_counts"]
@@ -171,43 +183,68 @@ def apply_training_policies(
         dataset = dataset[~blocked.fillna(False)].copy()
 
     renta = pd.to_numeric(dataset.get("renta_best_eur_start"), errors="coerce")
-    dataset["district_code_start"] = dataset.get("section_key_start", pd.Series(pd.NA, index=dataset.index)).astype("string").str[:2]
-    city_median = float(renta.median()) if renta.notna().any() else 0.0
-    district_median = (
-        pd.DataFrame({"district": dataset["district_code_start"], "renta": renta})
-        .dropna(subset=["district", "renta"]) 
-        .groupby("district")["renta"]
-        .median()
-        .to_dict()
-    )
-
-    first_year = pd.to_numeric(dataset["first_seen_year"], errors="coerce")
-    carry_forward_years = (first_year - renta_max_year).clip(lower=0).fillna(0).astype(int)
-
-    filled = renta.copy()
-    missing = filled.isna()
-    district_fill = dataset.loc[missing, "district_code_start"].map(district_median)
-    filled.loc[missing] = district_fill
-    missing_after_district = filled.isna()
-    filled.loc[missing_after_district] = city_median
-
-    dataset["renta_effective_eur"] = filled
-    dataset["renta_carry_forward_years"] = carry_forward_years
-
+    from .section_keys import normalize_section_key_series
+    dataset["district_code_start"] = normalize_section_key_series(
+        dataset.get("section_key_start", pd.Series(pd.NA, index=dataset.index))
+    ).str[:2]
+    # Use same-period income only. With no published observation the model
+    # must impute from its own training subset, not later city/district values.
+    month = dataset["first_seen_period"]
+    district_median = renta.groupby([month, dataset["district_code_start"]]).transform("median")
+    city_median = renta.groupby(month).transform("median")
+    dataset["renta_effective_eur"] = renta.fillna(district_median).fillna(city_median)
+    dataset["renta_carry_forward_years"] = (dataset.first_seen_year - renta_max_year).clip(lower=0).fillna(0).astype(int)
     imputation_level = pd.Series("observed", index=dataset.index, dtype="string")
-    imputation_level.loc[renta.isna() & dataset["district_code_start"].map(district_median).notna()] = "district_median"
-    imputation_level.loc[renta.isna() & dataset["district_code_start"].map(district_median).isna()] = "city_median"
+    imputation_level.loc[renta.isna()] = "missing"
+    imputation_level.loc[renta.isna() & city_median.notna()] = "city_median"
+    imputation_level.loc[renta.isna() & district_median.notna()] = "district_median"
     dataset["renta_imputation_level"] = imputation_level
 
     policy = {
         "transition_policy": transition_policy,
         "transition_rows_blocked": blocked_rows,
         "renta_max_year": renta_max_year,
-        "renta_city_median": city_median,
+        "renta_city_median": "same period only",
         "renta_imputation_counts": imputation_level.value_counts().to_dict(),
     }
 
     return {"dataset": dataset, "policy": policy}
+
+
+def restrict_followup(frame: pd.DataFrame, *, test_end: str | None = None) -> pd.DataFrame:
+    """Limit each split to confirmations available before the next split.
+
+    ABT durations count the last observed month inclusively. A change recorded
+    on that last month requires a subsequent census to be known.
+    """
+    out = frame.copy()
+    periods = out.first_seen_period.astype("string")
+    month = pd.PeriodIndex(periods, freq="M").asi8
+    if "censor_reference_period" in out:
+        out["available_months"] = pd.PeriodIndex(out.censor_reference_period, freq="M").asi8 - month
+        out.loc[out.censor_reference_period.isna(), "available_months"] = -1
+    for split, following in [("train", "valid"), ("valid", "test"), ("test", None)]:
+        end = periods[out.split.eq(following)].min() if following else test_end
+        if pd.isna(end):
+            continue
+        observed = pd.Series(pd.Period(end, freq="M").ordinal - month, index=out.index)
+        mask = out.split.eq(split)
+        if (observed[mask] <= 0).any():
+            raise ValueError("Overlapping or reversed temporal splits")
+        if "available_months" in out:
+            # A duration of h inclusive months requires a check in the next month.
+            out.loc[mask, "available_months"] = np.minimum(out.loc[mask, "available_months"], observed[mask] - 1)
+        later = mask & out.duration_months.ge(observed)
+        out.loc[later, "event_observed"] = 0
+        out.loc[later, "duration_months"] = observed[later]
+    return out
+
+
+def fit_imputation(features: pd.DataFrame, split: pd.Series) -> pd.Series:
+    train = features.loc[split.eq("train")]
+    if train.empty:
+        raise ValueError("Imputation requires training rows")
+    return train.median().fillna(0.0)
 
 
 def assign_temporal_split(periods: pd.Series) -> pd.Series:
@@ -228,62 +265,30 @@ def assign_temporal_split_adaptive(
     min_rows_valid: int,
     min_rows_test: int,
 ) -> pd.Series:
-    frame = dataset[[period_col, event_col]].copy()
-    frame[period_col] = frame[period_col].astype("string")
-    frame[event_col] = pd.to_numeric(frame[event_col], errors="coerce").fillna(0)
-
-    by_period = (
-        frame.groupby(period_col, dropna=False)
-        .agg(rows=(event_col, "size"), events=(event_col, "sum"))
-        .reset_index()
-        .sort_values(period_col)
-        .reset_index(drop=True)
-    )
-
-    split_by_period: dict[str, str] = {str(period): "train" for period in by_period[period_col].tolist()}
-
-    test_periods = _collect_tail_periods(by_period, period_col, min_events=min_events_test, min_rows=min_rows_test)
-    remaining = by_period[~by_period[period_col].isin(test_periods)].copy()
-    valid_periods = _collect_tail_periods(remaining, period_col, min_events=min_events_valid, min_rows=min_rows_valid)
-
-    for period in valid_periods:
-        split_by_period[str(period)] = "valid"
-    for period in test_periods:
-        split_by_period[str(period)] = "test"
-
-    assigned = pd.Series(dataset[period_col].astype("string").map(split_by_period), index=dataset.index, dtype="string")
-    event_series = pd.to_numeric(dataset[event_col], errors="coerce").fillna(0)
-    valid_events = float(event_series[assigned == "valid"].sum())
-    test_events = float(event_series[assigned == "test"].sum())
-
-    # If event-aware allocation still leaves empty-event splits, use event-quantile temporal fallback.
-    if (
-        assigned.eq("train").sum() == 0
-        or assigned.eq("test").sum() == 0
-        or assigned.eq("valid").sum() == 0
-        or valid_events <= 0
-        or test_events <= 0
-    ):
-        assigned = assign_temporal_split_event_quantiles(
-            dataset,
-            period_col=period_col,
-            event_col=event_col,
-            q_valid=0.70,
-            q_test=0.90,
-        )
-
-    # Final guardrail: if still degenerate, revert to deterministic fixed split.
-    valid_events = float(event_series[assigned == "valid"].sum())
-    test_events = float(event_series[assigned == "test"].sum())
-    if (
-        assigned.eq("train").sum() == 0
-        or assigned.eq("test").sum() == 0
-        or assigned.eq("valid").sum() == 0
-        or valid_events <= 0
-        or test_events <= 0
-    ):
-        return assign_temporal_split(dataset[period_col])
-    return assigned
+    # Support is a reporting criterion. Looking at outcomes to move boundaries
+    # would let later labels change the training set. Retain the calling API.
+    periods = dataset[period_col].astype("string")
+    counts = periods.value_counts().sort_index()
+    if len(counts) < 3:
+        raise ValueError("At least three cohorts are required for a temporal split")
+    # Reserve recent cohorts for test and validation. A large single stock
+    # update must never force the last split to absorb all earlier cohorts.
+    n = len(counts)
+    test_start = min(n - 1, max(2, int(n * 0.90)))
+    valid_start = min(test_start - 1, max(1, int(n * 0.70)))
+    while test_start > valid_start + 1 and counts.iloc[test_start:].sum() < min_rows_test:
+        test_start -= 1
+    while valid_start > 1 and counts.iloc[valid_start:test_start].sum() < min_rows_valid:
+        valid_start -= 1
+    # When a row target is unattainable without collapsing the history, keep
+    # the chronological fractions and expose the low support in the metrics.
+    if valid_start == 1 and n > 4:
+        test_start = min(n - 1, max(2, int(n * 0.90)))
+        valid_start = min(test_start - 1, max(1, int(n * 0.70)))
+    out = pd.Series("train", index=periods.index, dtype="string")
+    out.loc[periods >= counts.index[valid_start]] = "valid"
+    out.loc[periods >= counts.index[test_start]] = "test"
+    return out
 
 
 def assign_temporal_split_event_quantiles(
@@ -295,50 +300,19 @@ def assign_temporal_split_event_quantiles(
     q_test: float,
 ) -> pd.Series:
     periods = dataset[period_col].astype("string")
-    events = pd.to_numeric(dataset[event_col], errors="coerce").fillna(0)
-    event_periods = periods[events > 0]
-    if event_periods.empty:
-        return assign_temporal_split(periods)
-
-    unique_event_periods = pd.Series(sorted(event_periods.dropna().unique()), dtype="string")
-    n = len(unique_event_periods)
-    valid_idx = min(max(int(np.floor((n - 1) * q_valid)), 0), n - 1)
-    test_idx = min(max(int(np.floor((n - 1) * q_test)), 0), n - 1)
-    valid_cut = unique_event_periods.iloc[valid_idx]
-    test_cut = unique_event_periods.iloc[test_idx]
-
+    # The historical function name is retained for callers. Outcomes must
+    # never change which calendar months are reserved for evaluation.
+    months = sorted(periods.dropna().unique())
+    n = len(months)
+    if n < 3 or not 0 < q_valid < q_test < 1:
+        raise ValueError("Three cohorts and ordered interior quantiles are required")
+    valid_idx = min(n - 2, max(1, int(n * q_valid)))
+    test_idx = min(n - 1, max(valid_idx + 1, int(n * q_test)))
     split = pd.Series("train", index=dataset.index, dtype="string")
-    split.loc[(periods >= valid_cut) & (periods <= test_cut)] = "valid"
-    split.loc[periods > test_cut] = "test"
-
-    if split.eq("valid").sum() == 0:
-        split.loc[periods == valid_cut] = "valid"
-    if split.eq("test").sum() == 0:
-        split.loc[periods == test_cut] = "test"
+    split.loc[periods >= months[valid_idx]] = "valid"
+    split.loc[periods >= months[test_idx]] = "test"
     return split
 
-
-def _collect_tail_periods(
-    by_period: pd.DataFrame,
-    period_col: str,
-    *,
-    min_events: int,
-    min_rows: int,
-) -> list[str]:
-    if by_period.empty:
-        return []
-
-    selected: list[str] = []
-    rows_acc = 0
-    events_acc = 0.0
-    for row in by_period.sort_values(period_col, ascending=False).itertuples(index=False):
-        period = str(getattr(row, period_col))
-        selected.append(period)
-        rows_acc += int(getattr(row, "rows"))
-        events_acc += float(getattr(row, "events"))
-        if rows_acc >= min_rows and events_acc >= min_events:
-            break
-    return selected
 
 
 def build_feature_frame(
@@ -424,9 +398,11 @@ def build_feature_frame(
     frame["cohort_2022_plus"] = cohort_year.ge(2022).astype(float)
     frame["entry_month_sin"] = np.sin(2.0 * np.pi * ((entry_month.fillna(1.0) - 1.0) / 12.0))
     frame["entry_month_cos"] = np.cos(2.0 * np.pi * ((entry_month.fillna(1.0) - 1.0) / 12.0))
-    for feature_name in macro_category_feature_names():
-        macro_code = feature_name.split("__", 1)[1]
-        frame[feature_name] = macro_category_series.eq(macro_code).astype(float)
+    categories = {
+        name: macro_category_series.eq(name.split("__", 1)[1]).astype(float)
+        for name in macro_category_feature_names()
+    }
+    frame = pd.concat([frame, pd.DataFrame(categories, index=frame.index)], axis=1)
 
     frame = frame.reindex(columns=get_model_feature_columns(feature_profile=feature_profile))
 
@@ -496,6 +472,30 @@ def compute_linear_risk_score(
         + 0.10 * z["missing_metro_distance_start"]
     )
     return score.astype(float)
+
+
+def calibrate_training_horizons(dataset: pd.DataFrame, *, horizons: tuple[int, ...]) -> dict[int, pd.Series]:
+    """Monotone calibration on one mature training cohort for every horizon."""
+    from sklearn.isotonic import IsotonicRegression
+
+    first_valid = dataset.loc[dataset.split.eq("valid"), "first_seen_period"].min()
+    if pd.isna(first_valid):
+        raise ValueError("Calibration requires a validation boundary")
+    age = pd.Period(first_valid, freq="M").ordinal - pd.PeriodIndex(dataset.first_seen_period, freq="M").asi8
+    eligible = dataset.split.eq("train") & (age > max(horizons))
+    eligible &= dataset.event_observed.isin([0, 1]) & dataset.duration_months.ge(0)
+    eligible &= dataset.event_observed.eq(1) | dataset.duration_months.ge(max(horizons))
+    if "available_months" in dataset:
+        eligible &= dataset.available_months.ge(max(horizons))
+    mature = dataset.loc[eligible]
+    if mature.empty:
+        raise ValueError("No fully observed training cohort for calibration")
+    outputs = {}
+    for h in horizons:
+        target = mature.event_observed.eq(1) & mature.duration_months.le(h)
+        model = IsotonicRegression(out_of_bounds="clip").fit(mature.risk_score, target.astype(float))
+        outputs[h] = pd.Series(model.predict(dataset.risk_score), index=dataset.index)
+    return outputs
 
 
 def score_to_probability(
@@ -578,22 +578,27 @@ def compute_horizon_metrics(
 ) -> dict[str, object]:
     out: dict[str, object] = {}
     duration = pd.to_numeric(dataset[duration_col], errors="coerce")
-    event = pd.to_numeric(dataset[event_col], errors="coerce").fillna(0)
+    event = pd.to_numeric(dataset[event_col], errors="coerce")
     score = pd.to_numeric(dataset[score_col], errors="coerce")
-    prob = pd.to_numeric(dataset[prob_col], errors="coerce")
 
     for split_name in ("train", "valid", "test"):
         split_mask = dataset[split_col].astype("string").eq(split_name)
         split_metrics: dict[str, object] = {}
         for horizon in horizons:
             y = ((event == 1) & (duration <= horizon)).astype(int)
-            y_split = y[split_mask]
-            score_split = score[split_mask]
-            prob_split = prob[split_mask]
+            known = split_mask & event.isin([0, 1]) & duration.ge(0) & (duration.ge(horizon) | event.eq(1))
+            # Even a known early failure is excluded if its cohort has not
+            # yet reached h. Otherwise immature cohorts contribute only failures.
+            if "available_months" in dataset:
+                known &= dataset.available_months.ge(horizon)
+            y_split = y[known]
+            score_split = score[known]
+            name = prob_col.format(horizon=horizon)
+            prob_split = pd.to_numeric(dataset.loc[known, name], errors="coerce")
             auc = binary_auc(y_split, score_split)
             brier = binary_brier(y_split, prob_split)
             split_metrics[f"h{horizon}"] = {
-                "rows": int(split_mask.sum()),
+                "rows": int(known.sum()),
                 "events": int(y_split.sum()),
                 "auc": auc,
                 "brier": brier,
@@ -603,9 +608,9 @@ def compute_horizon_metrics(
 
 
 def binary_auc(y_true: pd.Series, score: pd.Series) -> float:
-    y = pd.to_numeric(y_true, errors="coerce").fillna(0).astype(int)
+    y = pd.to_numeric(y_true, errors="coerce")
     s = pd.to_numeric(score, errors="coerce")
-    mask = y.notna() & s.notna()
+    mask = y.isin([0, 1]) & np.isfinite(s)
     y = y[mask].to_numpy()
     s = s[mask].to_numpy(dtype=float)
 
@@ -623,9 +628,9 @@ def binary_auc(y_true: pd.Series, score: pd.Series) -> float:
 
 
 def binary_brier(y_true: pd.Series, prob: pd.Series) -> float:
-    y = pd.to_numeric(y_true, errors="coerce").fillna(0).astype(float)
+    y = pd.to_numeric(y_true, errors="coerce")
     p = pd.to_numeric(prob, errors="coerce")
-    mask = y.notna() & p.notna()
+    mask = y.isin([0, 1]) & p.between(0, 1)
     if int(mask.sum()) == 0:
         return float("nan")
     return float(np.mean((y[mask].to_numpy() - p[mask].to_numpy()) ** 2))
@@ -642,11 +647,14 @@ def compute_calibration_summary(
 ) -> dict[str, object]:
     duration = pd.to_numeric(dataset[duration_col], errors="coerce")
     event = pd.to_numeric(dataset[event_col], errors="coerce").fillna(0)
+    known = duration.ge(0) & (duration.ge(horizon) | event.eq(1)) & dataset[event_col].isin([0, 1])
+    if "available_months" in dataset:
+        known &= dataset.available_months.ge(horizon)
     y_h = ((event == 1) & (duration <= horizon)).astype(int)
 
     out: dict[str, object] = {}
     for split_name in ("train", "valid", "test"):
-        split_mask = dataset[split_col].astype("string").eq(split_name)
+        split_mask = dataset[split_col].astype("string").eq(split_name) & known
         frame = pd.DataFrame(
             {
                 "decile": pd.to_numeric(dataset.loc[split_mask, decile_col], errors="coerce"),
@@ -741,7 +749,12 @@ def evaluate_quality_gate(metrics: dict[str, object]) -> dict[str, object]:
         if value is not None and np.isfinite(value) and (value < 0.45 or value > 0.80):
             warnings.append(f"c_index_{split_name}_outside_expected_range")
 
-    status = "pass" if all(checks.values()) else "review_required"
+    for split, minimum in metrics.get("minimum_support", {}).items():
+        checks[f"{split}_enough_events"] = split_event_counts.get(split, 0) >= minimum["events"]
+        checks[f"{split}_enough_rows"] = metrics["split_counts"].get(split, 0) >= minimum["rows"]
+        for horizon, stats in metrics.get("horizon_metrics", {}).get(split, {}).items():
+            checks[f"{split}_{horizon}_both_outcomes"] = 0 < stats["events"] < stats["rows"]
+    status = "pass" if all(checks.values()) and not warnings else "review_required"
     return {
         "status": status,
         "checks": checks,
@@ -758,8 +771,8 @@ def _to_jsonable(value: object) -> object:
         return [_to_jsonable(item) for item in value]
     if isinstance(value, (np.integer,)):
         return int(value)
-    if isinstance(value, (np.floating,)):
-        return float(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if np.isfinite(value) else None
     if isinstance(value, (np.bool_,)):
         return bool(value)
     if isinstance(value, (pd.Timestamp,)):

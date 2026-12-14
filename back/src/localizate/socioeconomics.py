@@ -730,7 +730,13 @@ def _resolve_reference_period(target_period: str, available_periods: list[str]) 
 
 
 def _resolve_reference_year(target_year: int, available_years: list[int]) -> int | pd.NA:
-    index = bisect_right(available_years, int(target_year)) - 1
+    # Annual data cannot enter a January forecast before publication. ADRH
+    # began in September 2019. Use the next full year after the release cycle,
+    # with extra delay for the experimental vintages. No backfill before 2020.
+    if target_year < 2020:
+        return pd.NA
+    latest = {2020: 2016, 2021: 2017, 2022: 2019}.get(int(target_year), int(target_year) - 3)
+    index = bisect_right(available_years, latest) - 1
     if index < 0:
         return pd.NA
     return available_years[index]

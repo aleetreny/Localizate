@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import sys
 
@@ -12,9 +13,14 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = PROJECT_ROOT / "back"
 SRC_DIR = BACKEND_ROOT / "src"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from localizate.continuity import (
+    BASE, activity_references, compute_horizon_metrics, load_cohort, located_cohort, section_estimates, snapshot, activity_catalog,
+)
 from localizate.activity_survival_cox import fit_activity_survival_cox_scorer  # noqa: E402
 from localizate.activity_taxonomy import classify_macro_category  # noqa: E402
 from localizate.censo import load_raw_manifest  # noqa: E402
@@ -49,7 +55,6 @@ FRONTEND_SECTIONS_INDEX_JSON = OPPORTUNITY_SECTIONS_DATA_DIR / "index.json"
 FRONTEND_SECTIONS_GEOJSON = OPPORTUNITY_SECTIONS_DATA_DIR / "geometry.geojson"
 
 CALIBRATION_BUCKETS = 20
-SECTION_SIMPLIFY_TOLERANCE_M = 8.0
 RECENT_LOOKBACK_MONTHS = 36
 ACTIVITY_PRIOR_STRENGTH = 25.0
 UNSUPPORTED_ACTIVITY_PENALTY = 0.03
@@ -689,39 +694,17 @@ def main() -> int:
         "panel": panel,
     }
 
-    selected_listings, filter_summary = build_selected_available_listings(AVAILABLE_LISTINGS_CSV)
-    reference = build_reference_inputs(LOCAL_SURVIVAL_ABT_CSV)
-    section_profiles, sections_geojson = build_section_profiles(reference, external)
-    selected_scored = score_selected_available_listings(selected_listings, section_profiles, reference, external)
+    # Use the very same join and filters as the weekly refresh.
+    from scripts.build_frontend_opportunity_listings import publish_listings
 
-    SELECTED_LISTINGS_CSV.parent.mkdir(parents=True, exist_ok=True)
-    selected_scored[POINT_OUTPUT_COLUMNS].to_csv(SELECTED_LISTINGS_CSV, index=False)
-
-    summary = build_selected_summary(selected_scored, filter_summary)
-    SELECTED_SUMMARY_JSON.parent.mkdir(parents=True, exist_ok=True)
-    SELECTED_SUMMARY_JSON.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    FRONTEND_OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    section_profiles, sections_geojson = build_section_profiles(external)
     FRONTEND_SECTIONS_INDEX_JSON.parent.mkdir(parents=True, exist_ok=True)
-    FRONTEND_SECTIONS_GEOJSON.parent.mkdir(parents=True, exist_ok=True)
-    FRONTEND_OUTPUT_JSON.write_text(
-        json.dumps(build_frontend_artifacts(selected_scored, filter_summary), ensure_ascii=False, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
-    FRONTEND_SECTIONS_INDEX_JSON.write_text(
-        json.dumps(build_section_index_payload(section_profiles), ensure_ascii=False, allow_nan=False),
-        encoding="utf-8",
-    )
-    FRONTEND_SECTIONS_GEOJSON.write_text(json.dumps(sections_geojson, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-
-    print(f"Selected opportunity listings: {len(selected_scored):,}")
-    print(f"Sections with opportunity profile: {len(section_profiles):,}")
-    print(f"Wrote selected CSV: {SELECTED_LISTINGS_CSV}")
-    print(f"Wrote summary JSON: {SELECTED_SUMMARY_JSON}")
-    print(f"Wrote frontend artifacts: {FRONTEND_OUTPUT_JSON}")
-    print(f"Wrote section index JSON: {FRONTEND_SECTIONS_INDEX_JSON}")
-    print(f"Wrote section GeoJSON: {FRONTEND_SECTIONS_GEOJSON}")
-    return 0
+    index = json.dumps(build_section_index_payload(section_profiles), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    geometry = json.dumps(sections_geojson, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    version = hashlib.sha256((index + geometry).encode()).hexdigest()[:16]
+    FRONTEND_SECTIONS_INDEX_JSON.write_text(index, encoding="utf-8")
+    FRONTEND_SECTIONS_GEOJSON.write_text(geometry, encoding="utf-8")
+    return publish_listings(version=version)
 
 
 def build_selected_available_listings(path: Path) -> tuple[pd.DataFrame, dict[str, object]]:
@@ -823,33 +806,34 @@ def build_reference_inputs(abt_path: Path) -> dict[str, object]:
     }
 
 
-def build_section_profiles(reference: dict[str, object], external: dict[str, object]) -> tuple[pd.DataFrame, dict[str, object]]:
+def build_section_profiles(external: dict[str, object]) -> tuple[pd.DataFrame, dict[str, object]]:
     section_panel, latest_period = load_latest_section_panel(SECTION_PANEL_CSV)
     sections = load_section_geometry()
-    section_reference = reference["section_reference"]
-    activity_context = build_activity_prediction_context()
-    avisos_lookup = build_latest_avisos_lookup(SECTION_PANEL_CSV)
+    cohort, taxonomy = load_cohort()
+    located = located_cohort(cohort)
+    profiles = section_estimates(sections, located)
+    references = activity_references(located, taxonomy)
+    profiles["top_activities"] = profiles.barrio_code.map(lambda code: references.get(code, []))
 
-    section_profiles = sections.merge(section_panel, how="left", on="section_key", suffixes=("", "_panel"))
-    section_profiles = section_profiles.merge(section_reference, how="left", on="section_key", suffixes=("", "_median"))
-    section_profiles = section_profiles.merge(avisos_lookup, how="left", on=["district_code", "barrio_code"])
+    # A barrio number from the padrón is district-local. Preserve the citywide polygon identifier.
+    section_profiles = profiles.merge(section_panel, how="left", on="section_key", validate="one_to_one")
+    avisos = build_latest_avisos_lookup(SECTION_PANEL_CSV)
+    section_profiles = section_profiles.merge(avisos, how="left", on=["district_code", "barrio_code"], validate="many_to_one")
 
-    section_profiles["district_name"] = coalesce_strings(section_profiles.get("district_name_panel"), section_profiles.get("district_name"))
-    section_profiles["barrio_name"] = coalesce_strings(section_profiles.get("barrio_name_panel"), section_profiles.get("barrio_name"))
-    section_profiles["district_code"] = coalesce_strings(section_profiles.get("district_code_panel"), section_profiles.get("district_code"))
-    section_profiles["barrio_code"] = coalesce_strings(section_profiles.get("barrio_code_panel"), section_profiles.get("barrio_code"))
-
-    section_profiles["first_seen_period"] = latest_period or reference["latest_period"]
-    section_profiles["h3_cell_start"] = latlon_to_h3(section_profiles["centroid_lat"], section_profiles["centroid_lon"], resolution=10)
-    section_profiles["missing_h3"] = 0.0
-    section_profiles["n_divisions_start"] = 1.0
-    section_profiles["n_epigrafes_start"] = 1.0
-    section_profiles["n_activity_categories_start"] = 1.0
-
-    section_profiles["renta_effective_eur"] = section_profiles["renta_effective_eur"]
-    section_profiles["renta_carry_forward_years"] = pd.to_numeric(section_profiles.get("renta_carry_forward_years"), errors="coerce").fillna(0.0)
-    section_profiles["padron_lag_months_start"] = pd.to_numeric(section_profiles.get("padron_lag_months_start"), errors="coerce")
-    section_profiles["geometry_available_start"] = pd.to_numeric(section_profiles.get("geometry_available_start"), errors="coerce")
+    # Local supply is the stock at the last census, not the median of past entries.
+    period = str(pd.Period(BASE, freq="M") + 24)
+    stock = snapshot(period, activity_catalog(period)[0])
+    stock = stock.loc[stock.open & stock.category_code.notna() & stock.category_code.ne("non_priorizable")]
+    sizes = stock.groupby("section_key").size()
+    counts = stock.groupby(["section_key", "category_code"]).size()
+    section_profiles["section_local_count_start"] = section_profiles.section_key.map(sizes).fillna(0)
+    section_profiles["section_unique_activity_category_count_start"] = section_profiles.section_key.map(
+        stock.groupby("section_key").category_code.nunique()
+    ).fillna(0)
+    section_profiles["section_same_activity_category_share_start"] = [
+        counts.get((key, rows[0]["category_code"]), 0) / sizes[key] if rows and key in sizes else None
+        for key, rows in zip(section_profiles.section_key, section_profiles.top_activities)
+    ]
 
     metro_input = section_profiles[["centroid_lat", "centroid_lon"]].rename(
         columns={"centroid_lat": "lat_wgs84_start", "centroid_lon": "lon_wgs84_start"}
@@ -857,18 +841,12 @@ def build_section_profiles(reference: dict[str, object], external: dict[str, obj
     metro_features = compute_metro_features(metro_input, include_names=True)
     section_profiles = pd.concat([section_profiles.reset_index(drop=True), metro_features.reset_index(drop=True)], axis=1)
 
-    fill_section_reference_holes(section_profiles)
-    harmonize_section_commercial_context(section_profiles)
-    fill_avisos_holes(section_profiles)
     for column in ["top_avisos_district_categories", "top_avisos_barrio_categories"]:
         values = section_profiles[column] if column in section_profiles.columns else pd.Series([None] * len(section_profiles), index=section_profiles.index, dtype=object)
         section_profiles[column] = [value if isinstance(value, list) else [] for value in values]
 
-    scores = score_entity_frame(section_profiles, reference=reference)
-    section_profiles = pd.concat([section_profiles.reset_index(drop=True), scores.reset_index(drop=True)], axis=1)
     section_profiles = add_section_rankings(section_profiles)
     section_profiles["opportunity_tier"] = section_profiles["risk_percentile"].map(opportunity_tier_from_percentile).astype("string")
-    section_profiles["top_activities"] = build_predictive_activity_recommendations(section_profiles, activity_context)
     section_profiles["best_activity_label"] = section_profiles["top_activities"].map(
         lambda rows: rows[0]["display_label"] if rows else None
     )
@@ -1203,7 +1181,6 @@ def load_latest_section_panel(path: Path) -> tuple[pd.DataFrame, str | None]:
         }
     )
 
-    latest["padron_lag_months_start"] = 0.0
 
     latest_period = str(latest["target_period"].astype("string").dropna().max()) if not latest.empty else None
     return latest, latest_period
@@ -1211,18 +1188,12 @@ def load_latest_section_panel(path: Path) -> tuple[pd.DataFrame, str | None]:
 
 def build_latest_avisos_lookup(section_panel_csv: Path) -> pd.DataFrame:
     raw_manifest = load_raw_manifest()
-    avisos = build_avisos_yearly_features(raw_manifest=raw_manifest, section_panel_csv=section_panel_csv)
+    # Restrict both numerator and denominator to the last completed year.
+    year = str((pd.Period(BASE, freq="M") + 24).year - 1)
+    manifest = raw_manifest.loc[raw_manifest["period"].astype("string").eq(year)]
+    avisos = build_avisos_yearly_features(raw_manifest=manifest, section_panel_csv=section_panel_csv)
     if avisos.empty:
-        return pd.DataFrame(columns=[
-            "district_code",
-            "barrio_code",
-            "avisos_district_per_1000_prev_year",
-            "avisos_barrio_per_1000_prev_year",
-            "avisos_barrio_share_of_district_prev_year",
-            "top_avisos_district_categories",
-            "top_avisos_barrio_categories",
-        ])
-
+        raise ValueError(f"Missing Madrid Avisa series for {year}. Rebuild the raw inventory with CKAN metadata.")
     avisos["district_code"] = avisos["district_code"].map(lambda value: normalize_admin_code(value, width=2)).astype("string")
     avisos["barrio_code"] = [
         normalize_section_barrio_code(district_code, barrio_code)
@@ -1240,15 +1211,7 @@ def build_latest_avisos_lookup(section_panel_csv: Path) -> pd.DataFrame:
         "avisos_barrio_per_1000_prev_year",
     ]].notna().any(axis=1)
     if not bool(valid_mask.any()):
-        return pd.DataFrame(columns=[
-            "district_code",
-            "barrio_code",
-            "avisos_district_per_1000_prev_year",
-            "avisos_barrio_per_1000_prev_year",
-            "avisos_barrio_share_of_district_prev_year",
-            "top_avisos_district_categories",
-            "top_avisos_barrio_categories",
-        ])
+        raise ValueError("Avisos without population denominators")
 
     latest_year = int(pd.to_numeric(avisos.loc[valid_mask, "avisos_year"], errors="coerce").dropna().max())
     latest = avisos[pd.to_numeric(avisos["avisos_year"], errors="coerce").eq(latest_year)].copy()
@@ -1404,8 +1367,7 @@ def load_section_geometry() -> pd.DataFrame:
             "barrio_name": "first",
         },
     ).reset_index()
-    sections["geometry"] = sections.geometry.simplify(SECTION_SIMPLIFY_TOLERANCE_M, preserve_topology=True)
-    sections["centroid_geometry"] = sections.geometry.centroid
+    sections["centroid_geometry"] = sections.geometry.representative_point()
     centroids = sections.copy().set_geometry("centroid_geometry").to_crs("EPSG:4326")
     sections = sections.to_crs("EPSG:4326")
     sections["centroid_lat"] = centroids.geometry.y
@@ -2200,6 +2162,8 @@ def build_section_payload(row: object) -> dict[str, object]:
         **build_section_geometry_properties(row),
         "risk_score": float(getattr(row, "risk_score")),
         "risk_percentile": float(getattr(row, "risk_percentile")),
+        "continuity_support": serialize_probability(getattr(row, "continuity_support", None)),
+        "continuity_zone": getattr(row, "continuity_zone", None),
         "expected_survival_12m": serialize_probability(getattr(row, "expected_survival_12m", None)),
         "expected_survival_24m": serialize_probability(getattr(row, "expected_survival_24m", None)),
         "opportunity_tier": str(getattr(row, "opportunity_tier", "") or ""),
@@ -2384,14 +2348,6 @@ def build_point_payload(row: object) -> dict[str, object]:
         "inspecciones_top_epigrafes": getattr(row, "inspecciones_top_epigrafes", []) or [],
         "indicadores_distrito": getattr(row, "indicadores_distrito", []) or [],
     }
-
-
-def compute_horizon_metrics(duration: pd.Series, event: pd.Series, *, horizon: float) -> tuple[int, float | None]:
-    support = int(((duration >= float(horizon)) | ((event == 1) & (duration <= float(horizon)))).sum())
-    if support <= 0:
-        return 0, None
-    survivors = int((duration >= float(horizon)).sum())
-    return support, float(survivors / support)
 
 
 def latlon_to_h3(lat: pd.Series, lon: pd.Series, *, resolution: int) -> pd.Series:

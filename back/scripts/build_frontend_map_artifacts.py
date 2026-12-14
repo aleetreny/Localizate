@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
 import sys
 
+import numpy as np
 import duckdb
 import h3
 import pandas as pd
@@ -19,6 +21,9 @@ if str(SRC_DIR) not in sys.path:
 
 
 import localizate.abt_survival as activity_abt_survival
+from localizate.continuity import (
+    BASE, compute_horizon_metrics, load_cohort, located_cohort, mid_percentile, prior_strength, smooth,
+)
 
 
 WEB_DATA_DIR = PROJECT_ROOT / "front" / "public" / "data"
@@ -60,9 +65,8 @@ MAP_BOUNDS = {
     "min_zoom": 9.8,
     "max_zoom": 15.4,
 }
-PRIMARY_RISK_COLUMN = "risk_cox"
-PRIMARY_RISK_MODEL_KEY = "cox"
-PRIMARY_RISK_MODEL_LABEL = "Cox"
+PRIMARY_RISK_MODEL_KEY = "observed_continuity"
+PRIMARY_RISK_MODEL_LABEL = "Continuidad censal a 24 meses"
 HISTORICAL_METRIC_KEY = "specialization_index"
 HISTORICAL_METRIC_LABEL = "Indice de especializacion"
 HISTORICAL_METRIC_SHORT_LABEL = "Especializacion vs Madrid"
@@ -120,68 +124,104 @@ def main() -> int:
     HEX_COMPOSITION_HISTORY_PARTS_DIR.mkdir(parents=True, exist_ok=True)
     HEX_COMPOSITION_HISTORY_PREFIX_PARTS_DIR.mkdir(parents=True, exist_ok=True)
     ZONE_BOUNDARY_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    section_geography = pd.read_csv(
-        PROJECT_ROOT / "storage" / "data" / "processed" / "section_geography.csv",
-        usecols=["section_key", "district_code", "district_name", "barrio_code", "barrio_name"],
-        dtype={
-            "section_key": "string",
-            "district_code": "string",
-            "district_name": "string",
-            "barrio_code": "string",
-            "barrio_name": "string",
-        },
-        low_memory=False,
-    )
-    section_geography["section_key"] = section_geography["section_key"].astype("string").str.zfill(5)
-    section_geography = normalize_geography_columns(section_geography)
-
-    abt = pd.read_csv(
-        PROJECT_ROOT / "storage" / "data" / "features" / "activity_survival_abt.csv",
-        usecols=[
-            "id_local",
-            "first_seen_period",
-            "h3_cell_start",
-            "duration_months",
-            "event_observed",
-            "activity_category_code_start",
-            "activity_category_desc_start",
-        ],
-        low_memory=False,
-    )
-    scores = pd.read_csv(
-        PROJECT_ROOT / "storage" / "data" / "exports" / "activity_survival_map_export.csv",
-        usecols=[
-            "id_local",
-            "h3_cell_start",
-            "section_key_start",
-            "lat_wgs84_start",
-            "lon_wgs84_start",
-            PRIMARY_RISK_COLUMN,
-            "quality_tier",
-        ],
-        low_memory=False,
-    )
-
-    merged = abt.merge(scores, on=["id_local", "h3_cell_start"], how="inner", validate="one_to_one")
-    merged = merged[merged["h3_cell_start"].notna()].copy()
-    merged = apply_frontend_activity_categories(merged)
-    merged["duration_months"] = pd.to_numeric(merged["duration_months"], errors="coerce").fillna(0.0)
-    merged["event_observed"] = pd.to_numeric(merged["event_observed"], errors="coerce").fillna(0).astype(int)
-    merged["risk_primary"] = pd.to_numeric(merged[PRIMARY_RISK_COLUMN], errors="coerce").fillna(0.0)
-    merged["risk_percentile"] = merged["risk_primary"].rank(method="average", pct=True)
-    merged["lat_wgs84_start"] = pd.to_numeric(merged["lat_wgs84_start"], errors="coerce")
-    merged["lon_wgs84_start"] = pd.to_numeric(merged["lon_wgs84_start"], errors="coerce")
-    merged, geography_stats = attach_section_geography(merged, section_geography=section_geography)
-
-    all_rows = merged.copy()
-    all_rows["category_code"] = "__all__"
-    all_rows["category_desc"] = "Todos los locales"
-    merged = pd.concat([all_rows, merged], ignore_index=True)
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--metrics-only", action="store_true", help="Keep annual composition and boundaries intact")
+    args = parser.parse_args()
+    raw, _ = load_cohort()
+    cohort = located_cohort(raw)
+    strength = prior_strength(cohort)
+    all_rows = cohort.assign(category_code="__all__", category_desc="Todos los locales")
+    combined = pd.concat([all_rows, cohort], ignore_index=True)
+    zones = {level: annual_aggregates(combined, level, strength) for level in ("district", "barrio")}
+    merged = combined.dropna(subset=["h3_cell"]).rename(columns={"h3_cell": "h3_cell_start"})
     glossary_profiles = parse_activity_glossary(ACTIVITY_GLOSSARY)
-    zones = build_zone_payloads(merged)
     generated_at = pd.Timestamp.utcnow().isoformat()
     base_h3_resolution = detect_h3_resolution(merged["h3_cell_start"])
+    if not args.metrics_only:
+        write_composition_history(generated_at)
+
+    hex_specs = build_hex_size_specs(base_h3_resolution)
+    shared_payload = None
+
+    for spec in hex_specs:
+        sized_frame = roll_up_hex_frame(merged, target_resolution=int(spec["h3_resolution"]))
+        hexes = annual_aggregates(sized_frame, "hex", strength)
+        categories = build_category_options(hexes, glossary_profiles)
+        if shared_payload is None:
+            shared_payload = build_map_shared_payload(
+                generated_at=generated_at,
+                categories=categories,
+                zones=zones,
+            )
+        payload = build_map_hex_payload(
+            generated_at=generated_at,
+            spec=spec,
+            hexes=hexes,
+        )
+        output_path = Path(spec["output_path"])
+        output_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        print(
+            f"Wrote {spec['label'].lower()} frontend hex artifacts: {output_path} "
+            f"(res={spec['h3_resolution']}, area_km2~{float(spec['hex_area_km2']):.4f}, hex_rows={len(hexes):,})"
+        )
+
+    if shared_payload is None:
+        raise RuntimeError("No se pudo construir el payload compartido del mapa.")
+
+    MAP_SHARED_OUTPUT.write_text(
+        json.dumps(shared_payload, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    print(
+        f"Wrote shared frontend map artifacts: {MAP_SHARED_OUTPUT} "
+        f"(categories={len(shared_payload['categories']):,}, "
+        f"district_rows={len(shared_payload['zones']['district']):,}, "
+        f"barrio_rows={len(shared_payload['zones']['barrio']):,})"
+    )
+
+    return 0
+
+
+def annual_aggregates(frame: pd.DataFrame, level: str, strength: float) -> list[dict]:
+    """Raw continuity for display. Only the relative ordering is regularised."""
+    cell = "hex_h3_cell" if level == "hex" else f"{level}_code"
+    keys = [cell, "category_code", "category_desc"]
+    grouped = frame.groupby(keys)
+    results = grouped.agg(n_locales=("id_local", "size"), successes=("same_24", "sum"),
+                          survival_12m=("same_12", "mean"), survival_24m=("same_24", "mean")).reset_index()
+    results["n_events"] = results.n_locales - results.successes
+    results["support_12m"] = results["support_24m"] = results.n_locales
+    city = frame.groupby("category_code").same_24.mean()
+    results["avg_risk_primary"] = 1 - smooth(results.successes, results.n_locales,
+                                             results.category_code.map(city), strength)
+    results["avg_risk_ensemble"] = results.avg_risk_primary
+    results["avg_risk_percentile"] = results.groupby("category_code").avg_risk_primary.transform(mid_percentile)
+    results = results.drop(columns="successes")
+    if level == "hex":
+        # Resolve the joint barrio/district mode. Separate modes can form an impossible pair.
+        names = frame.groupby(keys + ["district_name", "barrio_name"]).size().reset_index(name="count")
+        names = names.sort_values("count", ascending=False, kind="stable").drop_duplicates(keys)
+        results = results.merge(names.drop(columns="count"), on=keys, validate="one_to_one")
+        results["location_label"] = [build_location_label(b, d) for b, d in zip(results.barrio_name, results.district_name)]
+        results["quality_tier"] = np.select([results.n_locales >= 80, results.n_locales >= 40], ["high", "medium"], "low")
+        results = results.rename(columns={cell: "h3_cell"})
+    else:
+        names = frame.drop_duplicates(cell).set_index(cell)
+        results["zone_name"] = results[cell].map(names[f"{level}_name"])
+        results["zone_context_name"] = results[cell].map(names.district_name) if level == "barrio" else None
+        results["zone_level"] = level
+        results["event_rate"] = results.n_events / results.n_locales
+        results["duration_median_months"] = None  # No exact durations between checks
+        results["supported_for_stats"] = results.n_locales >= (80 if level == "district" else 40)
+        results["confidence_tier"] = np.where(results.supported_for_stats, "medium", "low")
+        for label, metric in [("risk", "avg_risk_primary"), ("12m", "survival_12m"), ("24m", "survival_24m")]:
+            results[f"rank_within_zone_{label}"] = results.groupby(cell)[metric].rank(
+                method="min", ascending=label == "risk").astype(int)
+        results = results.rename(columns={cell: "zone_code"})
+    return results.to_dict(orient="records")
+
+
+def write_composition_history(generated_at: str) -> None:
     historical_payload = build_historical_ranking_artifacts(generated_at=generated_at)
     zone_boundary_payload = build_zone_boundary_artifacts(generated_at=generated_at)
 
@@ -225,50 +265,6 @@ def main() -> int:
         f"prefix_length={hex_composition_prefix_manifest['prefix_length']})"
     )
 
-    hex_specs = build_hex_size_specs(base_h3_resolution)
-    shared_payload = None
-
-    for spec in hex_specs:
-        sized_frame = roll_up_hex_frame(merged, target_resolution=int(spec["h3_resolution"]))
-        hexes = build_hex_aggregates(sized_frame, hex_cell_col="hex_h3_cell")
-        categories = build_category_options(hexes, glossary_profiles)
-        if shared_payload is None:
-            shared_payload = build_map_shared_payload(
-                generated_at=generated_at,
-                categories=categories,
-                zones=zones,
-            )
-        payload = build_map_hex_payload(
-            generated_at=generated_at,
-            spec=spec,
-            hexes=hexes,
-        )
-        output_path = Path(spec["output_path"])
-        output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-        print(
-            f"Wrote {spec['label'].lower()} frontend hex artifacts: {output_path} "
-            f"(res={spec['h3_resolution']}, area_km2~{float(spec['hex_area_km2']):.4f}, hex_rows={len(hexes):,})"
-        )
-
-    if shared_payload is None:
-        raise RuntimeError("No se pudo construir el payload compartido del mapa.")
-
-    MAP_SHARED_OUTPUT.write_text(
-        json.dumps(shared_payload, ensure_ascii=False, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
-    print(
-        f"Wrote shared frontend map artifacts: {MAP_SHARED_OUTPUT} "
-        f"(categories={len(shared_payload['categories']):,}, "
-        f"district_rows={len(shared_payload['zones']['district']):,}, "
-        f"barrio_rows={len(shared_payload['zones']['barrio']):,})"
-    )
-
-    print(f"Direct section geography matches: {geography_stats['matched_from_section_key']:,}")
-    print(f"Coordinate geography backfills: {geography_stats['backfilled_from_coordinates']:,}")
-    print(f"Rows still missing geography: {geography_stats['remaining_missing_geography']:,}")
-    return 0
-
 
 def build_map_shared_payload(
     *,
@@ -279,10 +275,11 @@ def build_map_shared_payload(
     return {
         "meta": {
             "title": "Madrid Survival Grid",
-            "subtitle": "Mapa H3 minimalista listo para plasmar regiones de prediccion y filtrar por tipo de local.",
+            "subtitle": "Continuidad de la actividad registrada a 12 y 24 meses",
             "generated_at": generated_at,
             "defaultCategoryCode": "__all__",
             "risk_model_key": PRIMARY_RISK_MODEL_KEY,
+            "continuity_base": BASE,
             "risk_model_label": PRIMARY_RISK_MODEL_LABEL,
             "map_bounds": MAP_BOUNDS,
         },
@@ -682,7 +679,7 @@ def build_category_profile(
 ) -> dict[str, object]:
     if category_code == "__all__":
         return {
-            "definition": "Vista agregada de todos los locales con H3 visible, sin filtrar por macrocategoría.",
+            "definition": "Locales abiertos en marzo de 2024 con actividad identificable y seguimiento suficiente hasta marzo de 2026.",
             "mapped_epigraphs": glossary_total_epigraphs,
             "historical_coverage_rows": glossary_total_rows,
             "example_labels": common_examples,
@@ -1894,15 +1891,6 @@ def serialize_zone_boundary_collection(
         properties = feature.get("properties", {})
         properties["zone_context_name"] = properties.get("zone_context_name") or None
     return payload
-
-
-def compute_horizon_metrics(duration: pd.Series, event: pd.Series, *, horizon: float) -> tuple[int, float | None]:
-    support = int(((duration >= float(horizon)) | ((event == 1) & (duration <= float(horizon)))).sum())
-    if support <= 0:
-        return 0, None
-
-    survivors = int((duration >= float(horizon)).sum())
-    return support, float(survivors / support)
 
 
 def serialize_probability(value: object) -> float | None:

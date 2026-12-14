@@ -13,6 +13,7 @@ from sksurv.linear_model import CoxPHSurvivalAnalysis
 from sksurv.util import Surv
 
 from .paths import DATA_DIR, DOCS_MODELING_DIR, MODELS_DIR, PROJECT_ROOT
+from .survival_baseline import fit_imputation, restrict_followup
 from .survival_baseline import apply_training_policies, build_feature_frame
 from .survival_canonical import (
     DEFAULT_HORIZONS,
@@ -94,7 +95,7 @@ def run_activity_survival_rolling_backtest(
     dataset["first_seen_period"] = dataset["first_seen_period"].astype("string")
     dataset["event_observed"] = pd.to_numeric(dataset["event_observed"], errors="coerce").fillna(0).astype(int)
     dataset["duration_months"] = pd.to_numeric(dataset["duration_months"], errors="coerce").fillna(0).astype(float)
-    feature_frame = build_feature_frame(dataset, feature_profile=feature_profile)
+    feature_frame = build_feature_frame(dataset, feature_profile=feature_profile, fill_missing=False)
     comparison_metrics = _load_json_if_exists(resolved_comparison)
 
     cutoffs = derive_event_quantile_cutoffs(dataset, quantiles=quantiles)
@@ -173,10 +174,10 @@ def run_activity_survival_rolling_backtest(
 
 def derive_event_quantile_cutoffs(dataset: pd.DataFrame, *, quantiles: tuple[float, ...]) -> tuple[str, ...]:
     periods = dataset["first_seen_period"].astype("string")
-    events = pd.to_numeric(dataset["event_observed"], errors="coerce").fillna(0).astype(int)
-    event_periods = pd.Series(sorted(periods[events > 0].dropna().unique()), dtype="string")
+    # The calendar must be invariant to changes in future labels.
+    event_periods = pd.Series(sorted(periods.dropna().unique()), dtype="string")
     if event_periods.empty:
-        raise ValueError("Cannot derive temporal cutoffs without event periods")
+        raise ValueError("Cannot derive temporal cutoffs without periods")
 
     cutoffs: list[str] = []
     for quantile in quantiles:
@@ -210,8 +211,14 @@ def build_walk_forward_folds(
         train_mask = periods < valid_start
         valid_mask = (periods >= valid_start) & (periods < test_start)
         test_mask = (periods >= test_start) & (periods < test_end)
-        valid_events = int(events[valid_mask].sum())
-        test_events = int(events[test_mask].sum())
+        visible_events = events
+        if "duration_months" in dataset:
+            elapsed = pd.PeriodIndex(periods, freq="M").asi8
+            end = np.select([train_mask, valid_mask], [pd.Period(valid_start).ordinal, pd.Period(test_start).ordinal],
+                            default=pd.Period(test_end).ordinal)
+            visible_events = events.where(dataset.duration_months.lt(end - elapsed), 0)
+        valid_events = int(visible_events[valid_mask].sum())
+        test_events = int(visible_events[test_mask].sum())
         if int(train_mask.sum()) == 0 or int(valid_mask.sum()) == 0 or int(test_mask.sum()) == 0:
             continue
         if valid_events < int(min_valid_events) or test_events < int(min_test_events):
@@ -223,7 +230,7 @@ def build_walk_forward_folds(
                 "test_start": str(test_start),
                 "test_end": str(test_end),
                 "train_rows": int(train_mask.sum()),
-                "train_events": int(events[train_mask].sum()),
+                "train_events": int(visible_events[train_mask].sum()),
                 "valid_rows": int(valid_mask.sum()),
                 "valid_events": valid_events,
                 "test_rows": int(test_mask.sum()),
@@ -311,8 +318,9 @@ def rank_variants(variant_aggregate: dict[str, object]) -> list[dict[str, object
         )
     ranking.sort(
         key=lambda item: (
-            -999.0 if item["test_uno_mean"] is None or not np.isfinite(item["test_uno_mean"]) else -item["test_uno_mean"],
-            -999.0 if item["valid_uno_mean"] is None or not np.isfinite(item["valid_uno_mean"]) else -item["valid_uno_mean"],
+            *(-item[k] if item[k] is not None and np.isfinite(item[k]) else np.inf
+              for k in ("valid_uno_mean", "valid_dynamic_auc_mean")),
+            item["variant"],
         )
     )
     return ranking
@@ -395,6 +403,8 @@ def _run_single_fold(
         default="holdout",
     )
 
+    fold_df = restrict_followup(fold_df, test_end=str(fold["test_end"]))
+    x_train_all = x_train_all.fillna(fit_imputation(x_train_all, fold_df.split))
     y_struct = Surv.from_arrays(
         event=fold_df["event_observed"].astype(bool).to_numpy(),
         time=fold_df["duration_months"].astype(float).to_numpy(),

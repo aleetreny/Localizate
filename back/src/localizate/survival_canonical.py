@@ -19,6 +19,7 @@ from sksurv.metrics import (
 from sksurv.util import Surv
 
 from .paths import DATA_DIR, DOCS_MODELING_DIR, MODELS_DIR, PROJECT_ROOT
+from .survival_baseline import fit_imputation, restrict_followup
 from .survival_baseline import (
     apply_training_policies,
     assign_temporal_split_adaptive,
@@ -85,6 +86,7 @@ def train_canonical_survival_models(
     )
     _emit_progress(progress_callback, stage="split", progress=0.16, message="prepared train/valid/test split")
 
+    train_df = restrict_followup(train_df)
     scoring_payload = apply_training_policies(
         abt,
         transition_policy="keep_all",
@@ -92,8 +94,11 @@ def train_canonical_survival_models(
     )
     score_df = scoring_payload["dataset"].copy()
 
-    x_train_all = build_feature_frame(train_df, feature_profile=feature_profile)
-    x_score_all = build_feature_frame(score_df, feature_profile=feature_profile)
+    x_train_all = build_feature_frame(train_df, feature_profile=feature_profile, fill_missing=False)
+    x_score_all = build_feature_frame(score_df, feature_profile=feature_profile, fill_missing=False)
+    medians = fit_imputation(x_train_all, train_df.split)
+    x_train_all = x_train_all.fillna(medians)
+    x_score_all = x_score_all.fillna(medians)
     _emit_progress(progress_callback, stage="features", progress=0.24, message="feature matrix built")
 
     y_struct = Surv.from_arrays(

@@ -10,6 +10,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from .paths import DATA_DIR, DOCS_MODELING_DIR, MODELS_DIR, PROJECT_ROOT
+from .survival_baseline import fit_imputation, restrict_followup
 from .survival_baseline import (
     apply_training_policies,
     assign_temporal_split_adaptive,
@@ -70,6 +71,7 @@ def train_activity_horizon_logistic_models(
         min_rows_test=20_000,
     )
 
+    dataset = restrict_followup(dataset)
     support = summarize_horizon_support(dataset, candidate_horizons=candidate_horizons)
     selected_horizons = select_logistic_horizons(
         support,
@@ -82,7 +84,8 @@ def train_activity_horizon_logistic_models(
     if not selected_horizons:
         raise ValueError("No supported logistic horizons available under the configured support thresholds")
 
-    features = build_feature_frame(dataset, feature_profile="activity_survival_pruned")
+    features = build_feature_frame(dataset, feature_profile="activity_survival_pruned", fill_missing=False)
+    features = features.fillna(fit_imputation(features, dataset.split))
     merged = _merge_survival_scores(dataset, resolved_scores)
     feature_names = list(features.columns)
 
@@ -197,7 +200,7 @@ def summarize_horizon_support(
             split_mask = split.eq(split_name)
             support[split_name] = {
                 "cases": int(((split_mask) & (event.eq(1)) & (duration.le(horizon))).sum()),
-                "controls": int(((split_mask) & (duration.gt(horizon))).sum()),
+                "controls": int((split_mask & eligible_horizon_mask(dataset, horizon=horizon) & ~horizon_binary_target(dataset, horizon=horizon).astype(bool)).sum()),
                 "eligible_rows": int((split_mask & eligible_horizon_mask(dataset, horizon=horizon)).sum()),
             }
         out[f"h{horizon}"] = support
@@ -236,9 +239,9 @@ def select_logistic_horizons(
 
 
 def eligible_horizon_mask(dataset: pd.DataFrame, *, horizon: int) -> pd.Series:
-    duration = pd.to_numeric(dataset["duration_months"], errors="coerce").fillna(0)
-    event = pd.to_numeric(dataset["event_observed"], errors="coerce").fillna(0).astype(int)
-    return ((event == 1) & (duration <= horizon)) | (duration > horizon)
+    duration = pd.to_numeric(dataset["duration_months"], errors="coerce")
+    event = pd.to_numeric(dataset["event_observed"], errors="coerce")
+    return event.isin([0, 1]) & duration.ge(0) & (event.eq(1) | duration.ge(horizon))
 
 
 def horizon_binary_target(dataset: pd.DataFrame, *, horizon: int) -> pd.Series:

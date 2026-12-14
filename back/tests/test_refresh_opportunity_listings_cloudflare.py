@@ -129,6 +129,19 @@ def _previous_snapshot(address_text: str) -> pd.DataFrame:
 
 
 class RefreshOpportunityListingsCloudflareTests(unittest.TestCase):
+    def test_public_snapshot_omits_contact_and_text_and_can_be_reloaded(self):
+        row = _current_card("Calle Mayor 12").assign(
+            description_short="Texto", description_full="Contacto", contact_url="https://example.org/contacto",
+        )
+        public = refresh_script.public_snapshot(row)
+        self.assertFalse(set(public) & {"description_short", "description_full", "contact_url"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.csv"
+            public.to_csv(path, index=False)
+            saved = refresh_script.load_snapshot_frame(path)
+            self.assertEqual(saved.loc[0, "listing_url"], row.loc[0, "listing_url"])
+            self.assertTrue(pd.isna(saved.loc[0, "description_full"]))
+
     def test_crawl_stops_after_partial_last_page(self) -> None:
         config = refresh_script.ManualAvailableLocalesConfig(operations=("venta",), max_pages=5)
         calls = 0

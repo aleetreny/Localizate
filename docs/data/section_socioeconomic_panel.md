@@ -17,7 +17,9 @@ Panel canónico por sección para enriquecer el censo con demografía, renta y m
 
 ## Renta
 
-- Fallback `section`: 319,023 filas
-- Fallback `district`: 832 filas
-- Fallback `city`: 1 filas
+El año de renta se limita a datos publicados antes del comienzo del año analizado. Los periodos anteriores a 2020 se dejan sin renta.
+
+- Fallback `section`: 177,015 filas
+- Fallback `missing`: 140,940 filas
+- Fallback `district`: 1,901 filas
 

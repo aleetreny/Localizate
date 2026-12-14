@@ -27,7 +27,9 @@ class SurvivalRollingBacktestTests(unittest.TestCase):
 
         cutoffs = derive_event_quantile_cutoffs(frame, quantiles=(0.0, 0.5, 1.0))
 
-        self.assertEqual(cutoffs, ("2020-01", "2020-03", "2020-05"))
+        self.assertEqual(cutoffs, ("2020-01", "2020-02", "2020-04", "2020-05"))
+        frame["event_observed"] = 0
+        self.assertEqual(cutoffs, derive_event_quantile_cutoffs(frame, quantiles=(0.0, 0.5, 1.0)))
 
     def test_build_walk_forward_folds_filters_low_event_windows(self) -> None:
         frame = pd.DataFrame(

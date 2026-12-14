@@ -23,7 +23,7 @@ class SurvivalHpoTests(unittest.TestCase):
         self.assertIn("gbsa_learning_rate", candidate)
         self.assertIn(candidate["cox_ties"], {"breslow", "efron"})
 
-    def test_objective_rewards_better_test_uno(self) -> None:
+    def test_objective_rewards_better_validation(self) -> None:
         strong = _objective_from_aggregate(
             {
                 "valid_uno": {"mean": 0.70, "std": 0.04},

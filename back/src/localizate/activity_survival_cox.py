@@ -10,6 +10,7 @@ from sksurv.linear_model import CoxPHSurvivalAnalysis
 from sksurv.util import Surv
 
 from .paths import DATA_DIR
+from .survival_baseline import fit_imputation, restrict_followup
 from .survival_baseline import apply_training_policies, assign_temporal_split_adaptive, build_feature_frame
 
 
@@ -159,24 +160,15 @@ def fit_activity_survival_cox_scorer(
         min_rows_test=min_rows_test,
     )
 
-    scoring_payload = apply_training_policies(
-        source,
-        transition_policy=transition_policy_score,
-        renta_max_year=renta_max_year,
-    )
-    score_df = scoring_payload["dataset"].copy()
-
+    train_df = restrict_followup(train_df)
     x_train_all = build_activity_survival_feature_frame(
         train_df,
         feature_profile=feature_profile,
+        fill_missing=False,
         include_context_interactions=include_context_interactions,
     )
-    x_score_all = build_activity_survival_feature_frame(
-        score_df,
-        feature_profile=feature_profile,
-        include_context_interactions=include_context_interactions,
-    )
-    feature_fill_values = x_train_all.median().fillna(0.0)
+    feature_fill_values = fit_imputation(x_train_all, train_df.split)
+    x_train_all = x_train_all.fillna(feature_fill_values)
 
     fit_mask = train_df["split"].astype("string").eq("train")
     if not bool(fit_mask.any()):
@@ -193,14 +185,14 @@ def fit_activity_survival_cox_scorer(
     estimator = CoxPHSurvivalAnalysis(alpha=float(alpha))
     estimator.fit(x_fit_scaled, y_fit)
 
-    reference_scores = estimator.predict(scaler.transform(x_score_all))
+    reference_scores = estimator.predict(x_fit_scaled)
     reference_scores = np.asarray(reference_scores, dtype=float)
     sorted_reference_scores = np.sort(reference_scores)
     reference_score_mean = float(np.nanmean(reference_scores))
     reference_score_std = float(np.nanstd(reference_scores))
     if not np.isfinite(reference_score_std) or reference_score_std <= 0.0:
         reference_score_std = 1.0
-    activity_references = build_activity_references(score_df, reference_scores)
+    activity_references = build_activity_references(train_df.loc[fit_mask], reference_scores)
 
     return ActivitySurvivalCoxScorer(
         feature_profile=feature_profile,

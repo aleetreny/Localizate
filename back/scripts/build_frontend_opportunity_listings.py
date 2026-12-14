@@ -19,7 +19,7 @@ SRC_DIR = BACKEND_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from localizate.section_keys import normalize_section_key_series  # noqa: E402
+from localizate.section_keys import normalize_admin_code, normalize_section_key_series  # noqa: E402
 
 
 AVAILABLE_LISTINGS_CSV = PROJECT_ROOT / "storage" / "data" / "exports" / "manual_available_locales_madrid.csv"
@@ -60,6 +60,8 @@ POINT_OUTPUT_COLUMNS = [
     "barrio_name",
     "risk_score",
     "risk_percentile",
+    "continuity_support",
+    "continuity_zone",
     "expected_survival_12m",
     "expected_survival_24m",
     "opportunity_tier",
@@ -151,7 +153,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Actualiza listings.json de oportunidades reutilizando el indice de secciones ya publicado.",
     )
-    parser.add_argument("--input-listings-csv", type=Path, default=AVAILABLE_LISTINGS_CSV)
+    parser.add_argument("--input-listings-csv", type=Path, default=PROJECT_ROOT / "back/data/opportunities/manual_available_locales_madrid_snapshot.csv")
     parser.add_argument("--section-index-json", type=Path, default=FRONTEND_SECTIONS_INDEX_JSON)
     parser.add_argument("--existing-frontend-json", type=Path, default=FRONTEND_OUTPUT_JSON)
     parser.add_argument("--output-frontend-json", type=Path, default=FRONTEND_OUTPUT_JSON)
@@ -161,9 +163,34 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    return publish_listings()
+
+
+def locate_listings(listings: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """Resolve coordinates against the exact same polygons served to address search."""
+    import shapely
+    from shapely.geometry import shape
+
+    features = json.loads(path.read_text(encoding="utf-8"))["features"]
+    tree = shapely.STRtree([shape(item["geometry"]) for item in features])
+    points = shapely.points(listings.lon_wgs84.to_numpy(), listings.lat_wgs84.to_numpy())
+    pairs = tree.query(points, predicate="intersects")
+    keys = [features[i]["properties"]["section_key"] for i in pairs[1]]
+    matches = pd.Series(keys, index=pairs[0], dtype="string")
+    unique = matches.loc[~matches.index.duplicated(keep=False)]
+    result = listings.reset_index(drop=True)
+    result["section_key"] = unique
+    return result.dropna(subset=["section_key"]).copy()
+
+
+def publish_listings(*, version: str | None = None) -> int:
     args = parse_args()
 
     selected_listings, filter_summary = build_selected_available_listings(args.input_listings_csv)
+    selected_listings = locate_listings(selected_listings, args.section_index_json.with_name("geometry.geojson"))
+    filter_summary["excluded_ambiguous_or_outside"] = filter_summary["selected_listings"] - len(selected_listings)
+    filter_summary["selected_listings"] = len(selected_listings)
+    filter_summary["operations"] = selected_listings.operation.value_counts().to_dict()
     if selected_listings.empty:
         raise ValueError("The weekly opportunity refresh produced zero selected listings.")
 
@@ -179,6 +206,9 @@ def main() -> int:
 
     existing_payload = load_existing_frontend_payload(args.existing_frontend_json)
     existing_meta = extract_existing_frontend_meta(existing_payload)
+    if version:
+        existing_meta = {**(existing_meta or {}), "section_index_path": f"{DEFAULT_SECTION_INDEX_PATH}?v={version}",
+                         "section_geojson_path": f"{DEFAULT_SECTION_GEOJSON_PATH}?v={version}"}
     frontend_payload = build_frontend_artifacts(selected_scored, filter_summary, existing_meta=existing_meta)
     frontend_payload = preserve_existing_generated_at_if_unchanged(frontend_payload, existing_payload)
     point_count = len(frontend_payload.get("points", []))
@@ -223,14 +253,16 @@ def load_section_profiles_from_index_json(path: Path) -> pd.DataFrame:
         frame[field] = [value if isinstance(value, list) else [] for value in series]
 
     frame = ensure_output_columns(frame, source="section_index")
-    return frame.drop_duplicates(subset=["section_key"], keep="first").reset_index(drop=True)
+    if frame["section_key"].isna().any() or frame["section_key"].duplicated().any():
+        raise ValueError("Missing or duplicated section key in the published index")
+    return frame.reset_index(drop=True)
 
 
 def attach_section_context(selected_listings: pd.DataFrame, section_profiles: pd.DataFrame) -> pd.DataFrame:
     selected = selected_listings.copy()
     selected["_listing_order"] = np.arange(len(selected), dtype=int)
 
-    merged = selected.merge(section_profiles, how="left", on="section_key", suffixes=("", "_section"))
+    merged = selected.merge(section_profiles, how="left", on="section_key", validate="many_to_one", suffixes=("", "_section"))
     missing_mask = merged.get("risk_score", pd.Series(pd.NA, index=merged.index)).isna()
     if bool(missing_mask.any()):
         missing_keys = (
@@ -249,7 +281,7 @@ def attach_section_context(selected_listings: pd.DataFrame, section_profiles: pd
     for column in ["district_code", "district_name", "barrio_code", "barrio_name"]:
         fallback_column = f"{column}_section"
         if fallback_column in merged.columns:
-            merged[column] = coalesce_strings(merged.get(column), merged.get(fallback_column))
+            merged[column] = coalesce_strings(merged.get(fallback_column), merged.get(column))
 
     for field in LIST_FIELDS:
         merged[field] = [value if isinstance(value, list) else [] for value in merged[field]]
@@ -280,12 +312,11 @@ def build_selected_available_listings(path: Path) -> tuple[pd.DataFrame, dict[st
 
     precise_mask = (
         frame.get("coord_precision", pd.Series(pd.NA, index=frame.index)).astype("string").eq("street_approx")
-        & frame["section_key"].notna()
         & frame["lat_wgs84"].notna()
         & frame["lon_wgs84"].notna()
     )
     precise = frame.loc[precise_mask].copy()
-    precise["has_commercial_fields"] = precise["price_eur"].notna() & precise["area_m2"].notna()
+    precise["has_commercial_fields"] = (precise[["price_eur", "area_m2"]].gt(0) & np.isfinite(precise[["price_eur", "area_m2"]])).all(axis=1)
     precise["outlier_flag_count"], precise["outlier_reasons"] = compute_outlier_flags(precise)
 
     selected = precise.loc[precise["has_commercial_fields"] & precise["outlier_flag_count"].le(1)].copy()
@@ -373,7 +404,7 @@ def ensure_output_columns(frame: pd.DataFrame, *, source: str) -> pd.DataFrame:
 
 def build_selected_summary(selected_scored: pd.DataFrame, filter_summary: dict[str, object]) -> dict[str, object]:
     return {
-        "generated_at": pd.Timestamp.utcnow().isoformat(),
+        "generated_at": pd.Timestamp.now("UTC").isoformat(),
         "filter_summary": filter_summary,
         "selected_listings": int(len(selected_scored)),
         "districts": int(selected_scored["district_code"].dropna().nunique()),
@@ -393,13 +424,15 @@ def build_frontend_artifacts(
     existing_meta: dict[str, object] | None,
 ) -> dict[str, object]:
     points = [build_point_payload(row) for row in selected_scored.itertuples(index=False)]
-    generated_at = pd.Timestamp.utcnow().isoformat()
+    generated_at = pd.Timestamp.now("UTC").isoformat()
     stats = {
         "selected_listings": int(len(selected_scored)),
         "districts": int(selected_scored["district_code"].dropna().nunique()),
         "barrios": count_unique_barrio_scopes(selected_scored),
         "median_survival_24m": serialize_probability(pd.to_numeric(selected_scored["expected_survival_24m"], errors="coerce").median()),
-        "median_price_per_m2": serialize_probability(pd.to_numeric(selected_scored["price_per_m2_eur"], errors="coerce").median()),
+        "median_price_per_m2": serialize_probability(selected_scored["price_per_m2_eur"].median())
+        if selected_scored.operation.nunique() == 1 else None,
+        "median_price_per_m2_by_operation": selected_scored.groupby("operation").price_per_m2_eur.median().to_dict(),
     }
     meta = existing_meta or {}
     map_bounds = meta.get("map_bounds") if isinstance(meta.get("map_bounds"), dict) else DEFAULT_MAP_BOUNDS
@@ -482,6 +515,8 @@ def build_point_payload(row: object) -> dict[str, object]:
         "barrio_name": str(getattr(row, "barrio_name", "") or ""),
         "risk_score": float(getattr(row, "risk_score")),
         "risk_percentile": float(getattr(row, "risk_percentile")),
+        "continuity_support": serialize_probability(getattr(row, "continuity_support", None)),
+        "continuity_zone": serialize_optional_text(getattr(row, "continuity_zone", None)),
         "expected_survival_12m": serialize_probability(getattr(row, "expected_survival_12m", None)),
         "expected_survival_24m": serialize_probability(getattr(row, "expected_survival_24m", None)),
         "opportunity_tier": str(getattr(row, "opportunity_tier", "") or ""),
@@ -541,13 +576,6 @@ def build_point_payload(row: object) -> dict[str, object]:
         "inspecciones_top_epigrafes": getattr(row, "inspecciones_top_epigrafes", []) or [],
         "indicadores_distrito": getattr(row, "indicadores_distrito", []) or [],
     }
-
-
-def normalize_admin_code(value: object, *, width: int) -> str | None:
-    digits = "".join(character for character in str(value or "") if character.isdigit())
-    if not digits:
-        return None
-    return digits.zfill(width)[-width:]
 
 
 def clean_place_name(value: object) -> object:

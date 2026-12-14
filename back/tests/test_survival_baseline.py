@@ -40,7 +40,8 @@ class SurvivalBaselineTests(unittest.TestCase):
 
         self.assertEqual(len(dataset), 2)
         self.assertTrue((dataset["coord_transform_status_start"] != "transition_requires_review").all())
-        self.assertTrue(dataset["renta_effective_eur"].notna().all())
+        self.assertEqual(dataset.renta_effective_eur.iloc[0], 1200.0)
+        self.assertTrue(pd.isna(dataset.renta_effective_eur.iloc[1]))
 
     def test_sampled_concordance_index_returns_valid_range(self) -> None:
         duration = pd.Series([2, 4, 6, 8])
@@ -110,7 +111,7 @@ class SurvivalBaselineTests(unittest.TestCase):
         gate = evaluate_quality_gate(metrics)
         self.assertEqual(gate["status"], "review_required")
 
-    def test_assign_temporal_split_event_quantiles_uses_event_periods(self) -> None:
+    def test_quantile_split_ignores_future_events(self) -> None:
         df = pd.DataFrame(
             {
                 "first_seen_period": ["2022-01", "2022-02", "2023-01", "2023-02", "2024-01", "2025-01"],
@@ -124,6 +125,11 @@ class SurvivalBaselineTests(unittest.TestCase):
             q_valid=0.5,
             q_test=0.8,
         )
+        other = assign_temporal_split_event_quantiles(
+            df.assign(event_observed=0), period_col="first_seen_period", event_col="event_observed",
+            q_valid=0.5, q_test=0.8,
+        )
+        pd.testing.assert_series_equal(split, other)
         self.assertTrue((split == "valid").any())
         self.assertTrue((split == "test").any())
 
@@ -136,6 +142,21 @@ class SurvivalBaselineTests(unittest.TestCase):
         self.assertGreaterEqual(auc, 0.0)
         self.assertLessEqual(auc, 1.0)
         self.assertGreaterEqual(brier, 0.0)
+
+    def test_immature_cohorts_cannot_contribute_only_early_failures(self):
+        df = pd.DataFrame({"split": ["test"] * 3, "duration_months": [1, 3, 18], "event_observed": [1, 1, 0],
+                           "available_months": [2, 15, 17], "score": [1, 1, 0], "prob": [1, 1, 0]})
+        test = compute_horizon_metrics(df, split_col="split", duration_col="duration_months",
+                                       event_col="event_observed", score_col="score", prob_col="prob",
+                                       horizons=(12, 24))["test"]
+        self.assertEqual(test["h12"]["rows"], 2)
+        self.assertEqual(test["h24"]["rows"], 0)
+        gate = evaluate_quality_gate({
+            "split_event_counts": {"train": 10, "valid": 10, "test": 10},
+            "split_counts": {"test": 100}, "minimum_support": {"test": {"events": 5, "rows": 50}},
+            "c_index": {"train": .60, "valid": .60, "test": .60}, "horizon_metrics": {"test": test},
+        })
+        self.assertEqual(gate["status"], "review_required")
 
     def test_compute_horizon_metrics_structure(self) -> None:
         df = pd.DataFrame(

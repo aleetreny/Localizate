@@ -15,6 +15,7 @@ try:
 except ImportError:  # pragma: no cover - optional defensive fallback
     _ftfy_fix_text = None
 
+from .section_keys import normalize_admin_code
 from .activity_taxonomy import macro_category_feature_names
 from .censo import load_raw_manifest
 from .csv_utils import read_delimited_file
@@ -250,18 +251,8 @@ def _parse_integer_like_text(value: object) -> str | None:
     return digits or None
 
 
-def normalize_admin_code(value: object, *, width: int) -> str | None:
-    digits = _parse_integer_like_text(value)
-    if digits is None:
-        return None
-    return digits.zfill(width)[-width:]
-
-
 def normalize_section_key(value: object) -> str | None:
-    digits = _parse_integer_like_text(value)
-    if digits is None:
-        return None
-    return digits.zfill(5)[-5:]
+    return normalize_admin_code(value, width=5)
 
 
 def attach_section_reference_fallbacks(

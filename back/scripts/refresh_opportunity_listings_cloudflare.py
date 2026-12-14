@@ -339,7 +339,7 @@ def main() -> int:
     )
 
     args.snapshot_csv.parent.mkdir(parents=True, exist_ok=True)
-    refreshed_snapshot.to_csv(args.snapshot_csv, index=False)
+    public_snapshot(refreshed_snapshot).to_csv(args.snapshot_csv, index=False)
 
     refreshed_at_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     summary = {
@@ -454,6 +454,11 @@ def build_browser_run_client_from_env(args: argparse.Namespace) -> CloudflareBro
         max_browser_ms_per_run=args.max_browser_ms_per_run,
     )
     return CloudflareBrowserRunClient(config)
+
+
+def public_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep the listing link and structured fields, omit contact and free-form ad copy."""
+    return frame.drop(columns=["description_short", "description_full", "contact_url"], errors="ignore")
 
 
 def load_snapshot_frame(path: Path) -> pd.DataFrame:

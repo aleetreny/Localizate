@@ -190,7 +190,8 @@ def build_local_survival_abt(
     if usable.empty:
         raise ValueError("Geospatial manifest has no materialized/skipped_existing periods")
 
-    max_period = str(usable["period"].max())
+    periods = sorted(set(usable["period"].astype(str)))
+    max_period = periods[-1]
     max_year = int(max_period[:4])
     max_month = int(max_period[5:7])
 
@@ -219,7 +220,7 @@ def build_local_survival_abt(
         con.execute(f"PRAGMA temp_directory='{temp_duckdb_dir.as_posix()}'")
         con.execute(f"PRAGMA memory_limit='{duckdb_memory_limit}'")
         con.execute(
-            "CREATE OR REPLACE TABLE section_panel_base AS SELECT * FROM read_csv_auto(?, union_by_name=true)",
+            "CREATE OR REPLACE TABLE section_panel_base AS SELECT * FROM read_csv_auto(?, union_by_name=true, types={'renta_best_eur': 'DOUBLE'})",
             [str(resolved_section_panel)],
         )
         con.execute(
@@ -241,11 +242,11 @@ def build_local_survival_abt(
                     * EXCLUDE (target_period, section_key, target_period_norm, section_key_norm),
                     target_period_norm AS target_period,
                     section_key_norm AS section_key,
-                    LAG(total_population, 12) OVER (PARTITION BY section_key_norm ORDER BY target_period_norm) AS total_population_lag12,
-                    LAG(share_foreign, 12) OVER (PARTITION BY section_key_norm ORDER BY target_period_norm) AS share_foreign_lag12,
-                    LAG(share_age_15_29, 12) OVER (PARTITION BY section_key_norm ORDER BY target_period_norm) AS share_age_15_29_lag12,
-                    LAG(population_density_km2, 12) OVER (PARTITION BY section_key_norm ORDER BY target_period_norm) AS population_density_km2_lag12,
-                    LAG(renta_best_eur, 12) OVER (PARTITION BY section_key_norm ORDER BY target_period_norm) AS renta_best_eur_lag12
+                    MAX(total_population) OVER (PARTITION BY section_key_norm ORDER BY CAST(target_period_norm || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS total_population_lag12,
+                    MAX(share_foreign) OVER (PARTITION BY section_key_norm ORDER BY CAST(target_period_norm || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS share_foreign_lag12,
+                    MAX(share_age_15_29) OVER (PARTITION BY section_key_norm ORDER BY CAST(target_period_norm || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS share_age_15_29_lag12,
+                    MAX(population_density_km2) OVER (PARTITION BY section_key_norm ORDER BY CAST(target_period_norm || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS population_density_km2_lag12,
+                    MAX(renta_best_eur) OVER (PARTITION BY section_key_norm ORDER BY CAST(target_period_norm || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS renta_best_eur_lag12
                 FROM normalized
             )
             SELECT
@@ -259,7 +260,8 @@ def build_local_survival_abt(
             """
         )
 
-        activities_glob = str(DATA_DIR / "intermediate" / "censo_snapshots" / "actividades" / "*.csv.gz")
+        activities_dir = DATA_DIR / "intermediate" / "censo_snapshots" / "actividades"
+        activities_glob = [str(activities_dir / f"{p}.csv.gz") for p in periods if (activities_dir / f"{p}.csv.gz").exists()]
         division_summary = con.execute(
             """
             SELECT
@@ -316,15 +318,16 @@ def build_local_survival_abt(
             macro_taxonomy[["epigrafe_code", "macro_category_code", "macro_category_name", "macro_category_definition"]].drop_duplicates(),
         )
 
-        locales_glob = str(DATA_DIR / "processed" / "censo_geospatial" / "locales" / "*.csv.gz")
+        locales_glob = [str(DATA_DIR / "processed" / "censo_geospatial" / "locales" / f"{p}.csv.gz") for p in periods]
         con.execute(
             """
             CREATE OR REPLACE TABLE local_base_raw AS
             SELECT
                 CAST(id_local AS BIGINT) AS id_local,
                 CAST(snapshot_period AS VARCHAR) AS period,
-                REGEXP_REPLACE(CAST(id_distrito_local AS VARCHAR), '[^0-9]', '', 'g') AS district_digits,
-                REGEXP_REPLACE(CAST(id_seccion_censal_local AS VARCHAR), '[^0-9]', '', 'g') AS section_digits,
+                CAST(TRY_CAST(id_distrito_local AS INTEGER) AS VARCHAR) AS district_digits,
+                CAST(COALESCE(TRY_CAST(id_seccion_censal_local AS INTEGER),
+                              TRY_CAST(desc_seccion_censal_local AS INTEGER)) AS VARCHAR) AS section_digits,
                 h3_cell,
                 lat_wgs84,
                 lon_wgs84,
@@ -337,73 +340,12 @@ def build_local_survival_abt(
         con.execute(
             """
             CREATE OR REPLACE TABLE local_base AS
-            WITH candidates AS (
-                SELECT
-                    r.*,
-                    CASE
-                        WHEN district_digits IS NULL OR district_digits = '' OR section_digits IS NULL OR section_digits = '' THEN NULL
-                        WHEN LENGTH(section_digits) >= 5 THEN RIGHT(section_digits, 5)
-                        WHEN LENGTH(section_digits) = 4 THEN LPAD(section_digits, 5, '0')
-                        ELSE LPAD(district_digits, 2, '0') || LPAD(section_digits, 3, '0')
-                    END AS section_key_current,
-                    CASE
-                        WHEN section_digits IS NULL OR section_digits = '' THEN NULL
-                        WHEN LENGTH(section_digits) >= 5 AND RIGHT(section_digits, 1) = '0'
-                            THEN LPAD(RIGHT(LEFT(section_digits, LENGTH(section_digits) - 1), 5), 5, '0')
-                        ELSE NULL
-                    END AS section_key_drop_trailing_zero,
-                    CASE
-                        WHEN district_digits IS NULL OR district_digits = '' OR section_digits IS NULL OR section_digits = '' THEN NULL
-                        ELSE LPAD(district_digits, 2, '0') || RIGHT('000' || section_digits, 3)
-                    END AS section_key_district_tail3,
-                    CASE
-                        WHEN district_digits IS NULL OR district_digits = '' OR section_digits IS NULL OR section_digits = '' THEN NULL
-                        WHEN LENGTH(section_digits) >= 5 AND RIGHT(section_digits, 1) = '0'
-                            THEN LPAD(district_digits, 2, '0') || RIGHT('000' || LEFT(section_digits, LENGTH(section_digits) - 1), 3)
-                        ELSE NULL
-                    END AS section_key_district_tail3_drop
-                FROM local_base_raw r
-            ), resolved AS (
-                SELECT
-                    c.id_local,
-                    c.period,
-                    COALESCE(
-                        CASE WHEN sp_district_tail3_drop.section_key IS NOT NULL THEN c.section_key_district_tail3_drop END,
-                        CASE WHEN sp_district_tail3.section_key IS NOT NULL THEN c.section_key_district_tail3 END,
-                        CASE WHEN sp_drop_trailing_zero.section_key IS NOT NULL THEN c.section_key_drop_trailing_zero END,
-                        CASE WHEN sp_current.section_key IS NOT NULL THEN c.section_key_current END,
-                        c.section_key_district_tail3_drop,
-                        c.section_key_district_tail3,
-                        c.section_key_drop_trailing_zero,
-                        c.section_key_current
-                    ) AS section_key,
-                    c.h3_cell,
-                    c.lat_wgs84,
-                    c.lon_wgs84,
-                    c.coord_transform_status
-                FROM candidates c
-                LEFT JOIN section_panel sp_district_tail3_drop
-                    ON c.period = sp_district_tail3_drop.target_period
-                   AND c.section_key_district_tail3_drop = sp_district_tail3_drop.section_key
-                LEFT JOIN section_panel sp_district_tail3
-                    ON c.period = sp_district_tail3.target_period
-                   AND c.section_key_district_tail3 = sp_district_tail3.section_key
-                LEFT JOIN section_panel sp_drop_trailing_zero
-                    ON c.period = sp_drop_trailing_zero.target_period
-                   AND c.section_key_drop_trailing_zero = sp_drop_trailing_zero.section_key
-                LEFT JOIN section_panel sp_current
-                    ON c.period = sp_current.target_period
-                   AND c.section_key_current = sp_current.section_key
-            )
-            SELECT
-                id_local,
-                period,
-                section_key,
-                h3_cell,
-                lat_wgs84,
-                lon_wgs84,
-                coord_transform_status
-            FROM resolved
+            SELECT id_local, period,
+                   CASE WHEN LENGTH(district_digits) BETWEEN 1 AND 2 AND LENGTH(section_digits) BETWEEN 1 AND 5
+                        THEN LPAD(district_digits, 2, '0') || RIGHT('000' || section_digits, 3)
+                   END AS section_key,
+                   h3_cell, lat_wgs84, lon_wgs84, coord_transform_status
+            FROM local_base_raw
             """
         )
         con.execute(
@@ -515,7 +457,7 @@ def build_local_survival_abt(
                     CAST(target_period AS VARCHAR) AS period,
                     section_key
                 FROM section_panel
-                WHERE section_key IS NOT NULL
+                WHERE section_key IS NOT NULL AND target_period IN (SELECT DISTINCT period FROM local_activity_enriched)
             ), stock AS (
                 SELECT
                     period,
@@ -546,23 +488,18 @@ def build_local_survival_abt(
                 WHERE l.section_key IS NOT NULL
                 GROUP BY 1, 2
             ), section_exit_events AS (
-                WITH last_seen AS (
-                    SELECT
-                        id_local,
-                        MAX(period) AS period
-                    FROM local_activity_enriched
-                    GROUP BY 1
+                -- A missing record becomes observable in the next available cut.
+                -- Never ask whether it will reappear after that cut.
+                WITH cuts AS (
+                    SELECT period, LEAD(period) OVER (ORDER BY period) AS following
+                    FROM (SELECT DISTINCT period FROM local_activity_enriched)
                 )
-                SELECT
-                    f.period,
-                    l.section_key,
-                    COUNT(DISTINCT l.id_local) AS section_exit_count
-                FROM last_seen f
-                INNER JOIN local_activity_enriched l
-                    ON f.id_local = l.id_local
-                   AND f.period = l.period
-                WHERE l.section_key IS NOT NULL
-                  AND f.period < ?
+                SELECT cuts.following AS period, l.section_key, COUNT(DISTINCT l.id_local) AS section_exit_count
+                FROM local_activity_enriched l
+                JOIN cuts USING (period)
+                ANTI JOIN local_activity_enriched later
+                    ON later.id_local = l.id_local AND later.period = cuts.following
+                WHERE l.section_key IS NOT NULL AND cuts.following IS NOT NULL
                 GROUP BY 1, 2
             ), section_division_distribution AS (
                 SELECT
@@ -639,36 +576,35 @@ def build_local_survival_abt(
             )
             SELECT
                 *,
-                section_local_count - LAG(section_local_count, 12) OVER (PARTITION BY section_key ORDER BY period) AS section_local_count_delta_12m,
-                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS section_entry_count_3m,
-                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS section_entry_count_6m,
-                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS section_entry_count_12m,
-                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS section_exit_count_3m,
-                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) AS section_exit_count_6m,
-                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS section_exit_count_12m,
+                section_local_count - MAX(section_local_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 12 MONTH PRECEDING AND INTERVAL 12 MONTH PRECEDING) AS section_local_count_delta_12m,
+                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 2 MONTH PRECEDING AND CURRENT ROW) AS section_entry_count_3m,
+                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 5 MONTH PRECEDING AND CURRENT ROW) AS section_entry_count_6m,
+                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW) AS section_entry_count_12m,
+                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 2 MONTH PRECEDING AND CURRENT ROW) AS section_exit_count_3m,
+                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 5 MONTH PRECEDING AND CURRENT ROW) AS section_exit_count_6m,
+                SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW) AS section_exit_count_12m,
                 CASE
                     WHEN section_local_count <= 0 THEN NULL
-                    ELSE CAST(SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS DOUBLE)
+                    ELSE CAST(SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW) AS DOUBLE)
                         / CAST(section_local_count AS DOUBLE)
                 END AS section_entry_rate_12m,
                 CASE
                     WHEN section_local_count <= 0 THEN NULL
-                    ELSE CAST(SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS DOUBLE)
+                    ELSE CAST(SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW) AS DOUBLE)
                         / CAST(section_local_count AS DOUBLE)
                 END AS section_exit_rate_12m,
-                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW)
-                    - SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW) AS section_net_flow_12m,
+                SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW)
+                    - SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW) AS section_net_flow_12m,
                 CASE
                     WHEN section_local_count <= 0 THEN NULL
                     ELSE CAST(
-                        SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW)
-                        + SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY period ROWS BETWEEN 11 PRECEDING AND CURRENT ROW)
+                        SUM(section_entry_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW)
+                        + SUM(section_exit_count) OVER (PARTITION BY section_key ORDER BY CAST(period || '-01' AS DATE) RANGE BETWEEN INTERVAL 11 MONTH PRECEDING AND CURRENT ROW)
                         AS DOUBLE
                     ) / CAST(section_local_count AS DOUBLE)
                 END AS section_turnover_rate_12m
             FROM base
             """,
-            [max_period],
         )
         con.execute(
             """
@@ -707,75 +643,39 @@ def build_local_survival_abt(
             ), context_enriched AS (
                 SELECT
                     l.*,
-                    CASE
-                        WHEN COALESCE(s_prev.section_local_count, 0) <= 0
-                             AND COALESCE(s_curr.section_local_count, 0) > 0
-                            THEN s_curr.section_local_count
-                        ELSE COALESCE(s_prev.section_local_count, s_curr.section_local_count)
-                    END AS section_local_count,
-                    CASE
-                        WHEN COALESCE(s_prev.section_unique_division_count, 0) <= 0
-                             AND COALESCE(s_curr.section_unique_division_count, 0) > 0
-                            THEN s_curr.section_unique_division_count
-                        ELSE COALESCE(s_prev.section_unique_division_count, s_curr.section_unique_division_count)
-                    END AS section_unique_division_count,
-                    CASE
-                        WHEN COALESCE(s_prev.section_unique_activity_category_count, 0) <= 0
-                             AND COALESCE(s_curr.section_unique_activity_category_count, 0) > 0
-                            THEN s_curr.section_unique_activity_category_count
-                        ELSE COALESCE(s_prev.section_unique_activity_category_count, s_curr.section_unique_activity_category_count)
-                    END AS section_unique_activity_category_count,
-                    COALESCE(s_prev.section_single_division_share, s_curr.section_single_division_share) AS section_single_division_share,
-                    COALESCE(s_prev.section_local_count_delta_12m, s_curr.section_local_count_delta_12m) AS section_local_count_delta_12m,
-                    CASE
-                        WHEN COALESCE(d_prev.section_same_division_local_count, 0) <= 0
-                             AND COALESCE(d_curr.section_same_division_local_count, 0) > 0
-                            THEN d_curr.section_same_division_local_count
-                        ELSE COALESCE(d_prev.section_same_division_local_count, d_curr.section_same_division_local_count)
-                    END AS section_same_division_local_count,
-                    CASE
-                        WHEN COALESCE(a_prev.section_same_activity_category_local_count, 0) <= 0
-                             AND COALESCE(a_curr.section_same_activity_category_local_count, 0) > 0
-                            THEN a_curr.section_same_activity_category_local_count
-                        ELSE COALESCE(a_prev.section_same_activity_category_local_count, a_curr.section_same_activity_category_local_count)
-                    END AS section_same_activity_category_local_count,
-                    COALESCE(s_prev.section_entry_count_3m, s_curr.section_entry_count_3m) AS section_entry_count_3m,
-                    COALESCE(s_prev.section_entry_count_6m, s_curr.section_entry_count_6m) AS section_entry_count_6m,
-                    COALESCE(s_prev.section_entry_count_12m, s_curr.section_entry_count_12m) AS section_entry_count_12m,
-                    COALESCE(s_prev.section_exit_count_3m, s_curr.section_exit_count_3m) AS section_exit_count_3m,
-                    COALESCE(s_prev.section_exit_count_6m, s_curr.section_exit_count_6m) AS section_exit_count_6m,
-                    COALESCE(s_prev.section_exit_count_12m, s_curr.section_exit_count_12m) AS section_exit_count_12m,
-                    COALESCE(s_prev.section_entry_rate_12m, s_curr.section_entry_rate_12m) AS section_entry_rate_12m,
-                    COALESCE(s_prev.section_exit_rate_12m, s_curr.section_exit_rate_12m) AS section_exit_rate_12m,
-                    COALESCE(s_prev.section_net_flow_12m, s_curr.section_net_flow_12m) AS section_net_flow_12m,
-                    COALESCE(s_prev.section_turnover_rate_12m, s_curr.section_turnover_rate_12m) AS section_turnover_rate_12m,
-                    COALESCE(s_prev.section_division_hhi, s_curr.section_division_hhi) AS section_division_hhi,
-                    COALESCE(s_prev.section_division_top_share, s_curr.section_division_top_share) AS section_division_top_share,
-                    COALESCE(s_prev.section_activity_category_hhi, s_curr.section_activity_category_hhi) AS section_activity_category_hhi,
-                    COALESCE(s_prev.section_activity_category_top_share, s_curr.section_activity_category_top_share) AS section_activity_category_top_share
+                    s_prev.section_local_count,
+                    s_prev.section_unique_division_count,
+                    s_prev.section_unique_activity_category_count,
+                    s_prev.section_single_division_share,
+                    s_prev.section_local_count_delta_12m,
+                    CASE WHEN s_prev.period IS NOT NULL AND l.division_code_start IS NOT NULL THEN COALESCE(d_prev.section_same_division_local_count, 0) END AS section_same_division_local_count,
+                    CASE WHEN s_prev.period IS NOT NULL AND l.activity_category_code_start IS NOT NULL THEN COALESCE(a_prev.section_same_activity_category_local_count, 0) END AS section_same_activity_category_local_count,
+                    s_prev.section_entry_count_3m,
+                    s_prev.section_entry_count_6m,
+                    s_prev.section_entry_count_12m,
+                    s_prev.section_exit_count_3m,
+                    s_prev.section_exit_count_6m,
+                    s_prev.section_exit_count_12m,
+                    s_prev.section_entry_rate_12m,
+                    s_prev.section_exit_rate_12m,
+                    s_prev.section_net_flow_12m,
+                    s_prev.section_turnover_rate_12m,
+                    s_prev.section_division_hhi,
+                    s_prev.section_division_top_share,
+                    s_prev.section_activity_category_hhi,
+                    s_prev.section_activity_category_top_share
                 FROM lagged_context l
                 LEFT JOIN section_period_features s_prev
                     ON l.context_period = s_prev.period
                    AND l.section_key = s_prev.section_key
-                LEFT JOIN section_period_features s_curr
-                    ON l.period = s_curr.period
-                   AND l.section_key = s_curr.section_key
                 LEFT JOIN section_division_features d_prev
                     ON l.context_period = d_prev.period
                    AND l.section_key = d_prev.section_key
                    AND l.division_code_start = d_prev.division_code_start
-                LEFT JOIN section_division_features d_curr
-                    ON l.period = d_curr.period
-                   AND l.section_key = d_curr.section_key
-                   AND l.division_code_start = d_curr.division_code_start
                 LEFT JOIN section_activity_category_features a_prev
                     ON l.context_period = a_prev.period
                    AND l.section_key = a_prev.section_key
                    AND l.activity_category_code_start = a_prev.activity_category_code_start
-                LEFT JOIN section_activity_category_features a_curr
-                    ON l.period = a_curr.period
-                   AND l.section_key = a_curr.section_key
-                   AND l.activity_category_code_start = a_curr.activity_category_code_start
             )
             SELECT
                 c.*,
@@ -871,63 +771,63 @@ def build_local_survival_abt(
                     MIN(period) AS first_seen_period,
                     MAX(period) AS last_seen_period,
                     COUNT(DISTINCT period) AS active_months,
-                    ARG_MIN(section_key, period) AS section_key_start,
-                    ARG_MIN(district_code, period) AS district_code_start,
-                    ARG_MIN(barrio_code, period) AS barrio_code_start,
-                    ARG_MIN(h3_cell, period) AS h3_cell_start,
-                    ARG_MIN(lat_wgs84, period) AS lat_wgs84_start,
-                    ARG_MIN(lon_wgs84, period) AS lon_wgs84_start,
-                    ARG_MIN(coord_transform_status, period) AS coord_transform_status_start,
-                    ARG_MIN(padron_lag_months, period) AS padron_lag_months_start,
-                    ARG_MIN(total_population, period) AS total_population_start,
-                    ARG_MIN(age_mean, period) AS age_mean_start,
-                    ARG_MIN(renta_best_eur, period) AS renta_best_eur_start,
-                    ARG_MIN(share_foreign, period) AS share_foreign_start,
-                    ARG_MIN(share_male, period) AS share_male_start,
-                    ARG_MIN(share_age_00_14, period) AS share_age_00_14_start,
-                    ARG_MIN(share_age_15_29, period) AS share_age_15_29_start,
-                    ARG_MIN(share_age_30_44, period) AS share_age_30_44_start,
-                    ARG_MIN(share_age_45_64, period) AS share_age_45_64_start,
-                    ARG_MIN(share_age_65_plus, period) AS share_age_65_plus_start,
-                    ARG_MIN(population_density_km2, period) AS population_density_km2_start,
-                    ARG_MIN(total_population_delta_12m, period) AS total_population_delta_12m_start,
-                    ARG_MIN(share_foreign_delta_12m, period) AS share_foreign_delta_12m_start,
-                    ARG_MIN(share_age_15_29_delta_12m, period) AS share_age_15_29_delta_12m_start,
-                    ARG_MIN(population_density_km2_delta_12m, period) AS population_density_km2_delta_12m_start,
-                    ARG_MIN(renta_best_eur_delta_12m, period) AS renta_best_eur_delta_12m_start,
-                    ARG_MIN(n_divisions, period) AS n_divisions_start,
-                    ARG_MIN(n_epigrafes, period) AS n_epigrafes_start,
-                    ARG_MIN(n_macro_categories, period) AS n_activity_categories_start,
-                    ARG_MIN(division_code_start, period) AS division_code_start,
-                    ARG_MIN(division_desc_start, period) AS division_desc_start,
-                    ARG_MIN(epigrafe_code_start, period) AS epigrafe_code_start,
-                    ARG_MIN(epigrafe_desc_start, period) AS epigrafe_desc_start,
-                    ARG_MIN(activity_category_code_start, period) AS activity_category_code_start,
-                    ARG_MIN(activity_category_desc_start, period) AS activity_category_desc_start,
-                    ARG_MIN(section_local_count, period) AS section_local_count_start,
-                    ARG_MIN(section_unique_division_count, period) AS section_unique_division_count_start,
-                    ARG_MIN(section_unique_activity_category_count, period) AS section_unique_activity_category_count_start,
-                    ARG_MIN(section_single_division_share, period) AS section_single_division_share_start,
-                    ARG_MIN(section_same_division_local_count, period) AS section_same_division_local_count_start,
-                    ARG_MIN(section_same_division_share, period) AS section_same_division_share_start,
-                    ARG_MIN(section_same_activity_category_local_count, period) AS section_same_activity_category_local_count_start,
-                    ARG_MIN(section_same_activity_category_share, period) AS section_same_activity_category_share_start,
-                    ARG_MIN(section_entry_count_3m, period) AS section_entry_count_3m_start,
-                    ARG_MIN(section_entry_count_6m, period) AS section_entry_count_6m_start,
-                    ARG_MIN(section_entry_count_12m, period) AS section_entry_count_12m_start,
-                    ARG_MIN(section_exit_count_3m, period) AS section_exit_count_3m_start,
-                    ARG_MIN(section_exit_count_6m, period) AS section_exit_count_6m_start,
-                    ARG_MIN(section_exit_count_12m, period) AS section_exit_count_12m_start,
-                    ARG_MIN(section_entry_rate_12m, period) AS section_entry_rate_12m_start,
-                    ARG_MIN(section_exit_rate_12m, period) AS section_exit_rate_12m_start,
-                    ARG_MIN(section_net_flow_12m, period) AS section_net_flow_12m_start,
-                    ARG_MIN(section_turnover_rate_12m, period) AS section_turnover_rate_12m_start,
-                    ARG_MIN(section_division_hhi, period) AS section_division_hhi_start,
-                    ARG_MIN(section_division_top_share, period) AS section_division_top_share_start,
-                    ARG_MIN(section_activity_category_hhi, period) AS section_activity_category_hhi_start,
-                    ARG_MIN(section_activity_category_top_share, period) AS section_activity_category_top_share_start,
-                    ARG_MIN(section_local_count_delta_12m, period) AS section_local_count_delta_12m_start,
-                    ARG_MIN(geometry_available, period) AS geometry_available_start
+                    ARG_MIN_NULL(section_key, period) AS section_key_start,
+                    ARG_MIN_NULL(district_code, period) AS district_code_start,
+                    ARG_MIN_NULL(barrio_code, period) AS barrio_code_start,
+                    ARG_MIN_NULL(h3_cell, period) AS h3_cell_start,
+                    ARG_MIN_NULL(lat_wgs84, period) AS lat_wgs84_start,
+                    ARG_MIN_NULL(lon_wgs84, period) AS lon_wgs84_start,
+                    ARG_MIN_NULL(coord_transform_status, period) AS coord_transform_status_start,
+                    ARG_MIN_NULL(padron_lag_months, period) AS padron_lag_months_start,
+                    ARG_MIN_NULL(total_population, period) AS total_population_start,
+                    ARG_MIN_NULL(age_mean, period) AS age_mean_start,
+                    ARG_MIN_NULL(renta_best_eur, period) AS renta_best_eur_start,
+                    ARG_MIN_NULL(share_foreign, period) AS share_foreign_start,
+                    ARG_MIN_NULL(share_male, period) AS share_male_start,
+                    ARG_MIN_NULL(share_age_00_14, period) AS share_age_00_14_start,
+                    ARG_MIN_NULL(share_age_15_29, period) AS share_age_15_29_start,
+                    ARG_MIN_NULL(share_age_30_44, period) AS share_age_30_44_start,
+                    ARG_MIN_NULL(share_age_45_64, period) AS share_age_45_64_start,
+                    ARG_MIN_NULL(share_age_65_plus, period) AS share_age_65_plus_start,
+                    ARG_MIN_NULL(population_density_km2, period) AS population_density_km2_start,
+                    ARG_MIN_NULL(total_population_delta_12m, period) AS total_population_delta_12m_start,
+                    ARG_MIN_NULL(share_foreign_delta_12m, period) AS share_foreign_delta_12m_start,
+                    ARG_MIN_NULL(share_age_15_29_delta_12m, period) AS share_age_15_29_delta_12m_start,
+                    ARG_MIN_NULL(population_density_km2_delta_12m, period) AS population_density_km2_delta_12m_start,
+                    ARG_MIN_NULL(renta_best_eur_delta_12m, period) AS renta_best_eur_delta_12m_start,
+                    ARG_MIN_NULL(n_divisions, period) AS n_divisions_start,
+                    ARG_MIN_NULL(n_epigrafes, period) AS n_epigrafes_start,
+                    ARG_MIN_NULL(n_macro_categories, period) AS n_activity_categories_start,
+                    ARG_MIN_NULL(division_code_start, period) AS division_code_start,
+                    ARG_MIN_NULL(division_desc_start, period) AS division_desc_start,
+                    ARG_MIN_NULL(epigrafe_code_start, period) AS epigrafe_code_start,
+                    ARG_MIN_NULL(epigrafe_desc_start, period) AS epigrafe_desc_start,
+                    ARG_MIN_NULL(activity_category_code_start, period) AS activity_category_code_start,
+                    ARG_MIN_NULL(activity_category_desc_start, period) AS activity_category_desc_start,
+                    ARG_MIN_NULL(section_local_count, period) AS section_local_count_start,
+                    ARG_MIN_NULL(section_unique_division_count, period) AS section_unique_division_count_start,
+                    ARG_MIN_NULL(section_unique_activity_category_count, period) AS section_unique_activity_category_count_start,
+                    ARG_MIN_NULL(section_single_division_share, period) AS section_single_division_share_start,
+                    ARG_MIN_NULL(section_same_division_local_count, period) AS section_same_division_local_count_start,
+                    ARG_MIN_NULL(section_same_division_share, period) AS section_same_division_share_start,
+                    ARG_MIN_NULL(section_same_activity_category_local_count, period) AS section_same_activity_category_local_count_start,
+                    ARG_MIN_NULL(section_same_activity_category_share, period) AS section_same_activity_category_share_start,
+                    ARG_MIN_NULL(section_entry_count_3m, period) AS section_entry_count_3m_start,
+                    ARG_MIN_NULL(section_entry_count_6m, period) AS section_entry_count_6m_start,
+                    ARG_MIN_NULL(section_entry_count_12m, period) AS section_entry_count_12m_start,
+                    ARG_MIN_NULL(section_exit_count_3m, period) AS section_exit_count_3m_start,
+                    ARG_MIN_NULL(section_exit_count_6m, period) AS section_exit_count_6m_start,
+                    ARG_MIN_NULL(section_exit_count_12m, period) AS section_exit_count_12m_start,
+                    ARG_MIN_NULL(section_entry_rate_12m, period) AS section_entry_rate_12m_start,
+                    ARG_MIN_NULL(section_exit_rate_12m, period) AS section_exit_rate_12m_start,
+                    ARG_MIN_NULL(section_net_flow_12m, period) AS section_net_flow_12m_start,
+                    ARG_MIN_NULL(section_turnover_rate_12m, period) AS section_turnover_rate_12m_start,
+                    ARG_MIN_NULL(section_division_hhi, period) AS section_division_hhi_start,
+                    ARG_MIN_NULL(section_division_top_share, period) AS section_division_top_share_start,
+                    ARG_MIN_NULL(section_activity_category_hhi, period) AS section_activity_category_hhi_start,
+                    ARG_MIN_NULL(section_activity_category_top_share, period) AS section_activity_category_top_share_start,
+                    ARG_MIN_NULL(section_local_count_delta_12m, period) AS section_local_count_delta_12m_start,
+                    ARG_MIN_NULL(geometry_available, period) AS geometry_available_start
                 FROM local_feature_base
                 GROUP BY id_local
             ), first_change AS (

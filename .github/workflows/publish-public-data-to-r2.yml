@@ -58,6 +58,14 @@ jobs:
       - name: Install sync dependency
         run: python -m pip install --upgrade pip boto3
 
+      - name: Set up Node for public data checks
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Check section assignments, continuity and map totals
+        run: node --experimental-strip-types --test front/tests/*.test.mjs
+
       - name: Materialize yearly hex composition parts
         run: python back/scripts/materialize_hex_composition_parts.py
 

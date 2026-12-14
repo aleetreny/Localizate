@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pandas as pd
 
@@ -9,15 +10,27 @@ from .csv_utils import read_delimited_file
 from .paths import DATA_DIR, DOCS_DATA_DIR, RAW_DATA_DIR
 
 
+def normalize_admin_code(value: object, *, width: int) -> str | None:
+    """Read integer identifiers (including CSV floats) without changing their value."""
+    if value is None or pd.isna(value):
+        return None
+    match = re.fullmatch(r"([0-9]+)(?:[.,]0+)?", str(value).strip())
+    if match is None:
+        return None
+    digits = match[1].lstrip("0")
+    return digits.zfill(width) if 0 < len(digits) <= width else None
+
+
 def normalize_section_key_series(series: pd.Series, *, width: int = 5) -> pd.Series:
     normalized = (
         series.astype("string")
-        .str.extract(r"(\d+)", expand=False)
+        .str.strip()
+        .str.extract(r"^([0-9]+)(?:[.,]0+)?$", expand=False)
         .astype("string")
         .str.lstrip("0")
         .replace({"": pd.NA})
     )
-    return normalized.str.zfill(width)
+    return normalized.where(normalized.str.len() <= width).str.zfill(width)
 
 
 def extract_renta_section_key_series(series: pd.Series) -> pd.Series:

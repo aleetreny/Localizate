@@ -14,6 +14,7 @@ from sksurv.linear_model import CoxPHSurvivalAnalysis
 from sksurv.util import Surv
 
 from .paths import DATA_DIR, DOCS_MODELING_DIR, MODELS_DIR, PROJECT_ROOT
+from .survival_baseline import fit_imputation, restrict_followup
 from .survival_baseline import apply_training_policies, build_feature_frame
 from .survival_canonical import (
     DEFAULT_HORIZONS,
@@ -283,7 +284,7 @@ def _build_context(
     dataset["first_seen_period"] = dataset["first_seen_period"].astype("string")
     dataset["event_observed"] = pd.to_numeric(dataset["event_observed"], errors="coerce").fillna(0).astype(int)
     dataset["duration_months"] = pd.to_numeric(dataset["duration_months"], errors="coerce").fillna(0).astype(float)
-    feature_frame = build_feature_frame(dataset, feature_profile=feature_profile)
+    feature_frame = build_feature_frame(dataset, feature_profile=feature_profile, fill_missing=False)
     cutoffs = derive_event_quantile_cutoffs(dataset, quantiles=quantiles)
     folds = build_walk_forward_folds(
         dataset,
@@ -382,6 +383,8 @@ def _evaluate_cox_fold(
         default="holdout",
     )
 
+    fold_df = restrict_followup(fold_df, test_end=str(fold["test_end"]))
+    x_all = x_all.fillna(fit_imputation(x_all, fold_df.split))
     y_struct = Surv.from_arrays(
         event=fold_df["event_observed"].astype(bool).to_numpy(),
         time=fold_df["duration_months"].astype(float).to_numpy(),
@@ -426,6 +429,8 @@ def _evaluate_ensemble_fold(
         default="holdout",
     )
 
+    fold_df = restrict_followup(fold_df, test_end=str(fold["test_end"]))
+    x_all = x_all.fillna(fit_imputation(x_all, fold_df.split))
     y_struct = Surv.from_arrays(
         event=fold_df["event_observed"].astype(bool).to_numpy(),
         time=fold_df["duration_months"].astype(float).to_numpy(),
@@ -517,22 +522,13 @@ def _aggregate_fold_metrics(fold_results: list[dict[str, object]]) -> dict[str, 
 
 
 def _objective_from_aggregate(aggregate: dict[str, object]) -> float:
-    test_uno_mean = _coerce_float(aggregate.get("test_uno", {}).get("mean")) or float("nan")
-    valid_uno_mean = _coerce_float(aggregate.get("valid_uno", {}).get("mean")) or float("nan")
-    test_auc_mean = _coerce_float(aggregate.get("test_dynamic_auc_mean", {}).get("mean")) or float("nan")
-    valid_auc_mean = _coerce_float(aggregate.get("valid_dynamic_auc_mean", {}).get("mean")) or float("nan")
-    test_uno_std = _coerce_float(aggregate.get("test_uno", {}).get("std")) or 0.0
-    valid_uno_std = _coerce_float(aggregate.get("valid_uno", {}).get("std")) or 0.0
-
-    score = (
-        0.50 * test_uno_mean
-        + 0.20 * valid_uno_mean
-        + 0.20 * test_auc_mean
-        + 0.10 * valid_auc_mean
-        - 0.10 * test_uno_std
-        - 0.05 * valid_uno_std
-    )
-    return float(score)
+    # Holdout metrics are report-only. Zero is a legitimate validation score.
+    uno = _coerce_float(aggregate.get("valid_uno", {}).get("mean"))
+    auc = _coerce_float(aggregate.get("valid_dynamic_auc_mean", {}).get("mean"))
+    dispersion = _coerce_float(aggregate.get("valid_uno", {}).get("std")) or 0.0
+    if uno is None or auc is None or not np.isfinite([uno, auc, dispersion]).all():
+        return float("nan")
+    return float(0.70 * uno + 0.30 * auc - 0.15 * dispersion)
 
 
 def render_hpo_markdown(payload: dict[str, object]) -> str:
