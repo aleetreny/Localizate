@@ -195,13 +195,32 @@ class CensoTests(unittest.TestCase):
         self.assertEqual(normalized.iloc[0]["raw_reader_mode"], "pandas_default")
 
     def test_profile_censo_snapshots_for_selected_periods(self) -> None:
-        raw_manifest = pd.read_csv(Path(__file__).resolve().parents[2] / "storage" / "data" / "intermediate" / "raw_manifest.csv")
-        snapshot_manifest = build_censo_snapshot_manifest(raw_manifest)
-        profile = profile_censo_snapshots(snapshot_manifest, periods=["2015-01"])
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            locales = root / "locales.csv"
+            actividades = root / "actividades.csv"
+            locales.write_text("id_local;desc_situacion_local\n1;Abierto\n2;Cerrado\n", encoding="utf-8")
+            actividades.write_text("id_local;id_epigrafe\n1;101\n1;102\n3;101\n", encoding="utf-8")
+            # The unselected month's file is intentionally absent.
+            raw_manifest = pd.DataFrame(
+                [
+                    ("locales", "2015-01", "selected", str(locales)),
+                    ("actividades", "2015-01", "selected", str(actividades)),
+                    ("locales", "2015-02", "selected", str(root / "febrero.csv")),
+                ],
+                columns=["source_name", "period", "status", "selected_relative_path"],
+            )
+            snapshot_manifest = build_censo_snapshot_manifest(raw_manifest)
+            profile = profile_censo_snapshots(snapshot_manifest, periods=["2015-01"])
 
         self.assertEqual(len(profile), 1)
         self.assertEqual(profile.iloc[0]["period"], "2015-01")
-        self.assertGreater(int(profile.iloc[0]["locales_rows"]), 0)
+        self.assertEqual(profile.iloc[0]["locales_rows"], 2)
+        self.assertEqual(profile.iloc[0]["locales_status_abierto"], 1)
+        self.assertEqual(profile.iloc[0]["actividades_rows"], 3)
+        self.assertEqual(profile.iloc[0]["actividades_unique_epigrafes"], 2)
+        self.assertEqual(profile.iloc[0]["local_ids_missing_in_actividades"], 1)
+        self.assertEqual(profile.iloc[0]["activity_ids_not_in_locales"], 1)
         self.assertEqual(profile.iloc[0]["coverage_status"], "complete")
 
 
