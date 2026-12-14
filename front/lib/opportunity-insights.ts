@@ -199,12 +199,13 @@ function computePercentile(values: number[], value: number | null, mode: Percent
     return null;
   }
 
+  const tied = values.filter((candidate) => candidate === value).length;
   const favorableCount = values.filter((candidate) => {
     if (mode === "descending") {
-      return candidate >= value;
+      return candidate > value;
     }
-    return candidate <= value;
+    return candidate < value;
   }).length;
 
-  return favorableCount / values.length;
+  return (favorableCount + tied / 2) / values.length;
 }

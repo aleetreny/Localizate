@@ -1,102 +1,61 @@
-# Localízate
+[![Localízate. El comercio de Madrid, barrio a barrio. Alejandro Treny Ortega.](front/public/localizate-madrid.png)](https://localizate.pages.dev/)
 
-Localízate es una web de inteligencia comercial para Madrid construida sobre datos abiertos, analítica geoespacial y modelos de supervivencia. Su objetivo es ayudar a explorar el tejido comercial de la ciudad y a evaluar ubicaciones concretas con una lectura visual, explicable y útil para la toma de decisiones.
+<p align="center">
+  <strong><a href="https://localizate.pages.dev/">Abrir el mapa</a></strong> &nbsp; · &nbsp;
+  <a href="https://localizate.pages.dev/oportunidades">Buscar una dirección</a> &nbsp; · &nbsp;
+  <a href="https://www.youtube.com/watch?v=oI6ChgJu5iE">Ver el vídeo</a> &nbsp; · &nbsp;
+  <a href="docs/modeling/continuidad-publicada.md">Cómo se calcula</a>
+</p>
 
-Web pública: https://localizate.pages.dev/
+## ¿Dónde abrirías una cafetería en Madrid?
 
-![Vista previa de Localízate](Preview.png)
+Paseando por una calle es fácil contar cuántas cafeterías hay. Lo difícil es saber cuántas de las que había hace dos años siguen ahí.
 
-## Qué ofrece
+Con Localízate puedes hacer esa consulta para un barrio entero o para unas pocas manzanas. Si ya has visto un local, escribe la dirección para mirar qué negocios tiene alrededor, qué actividades se han mantenido y cuánto piden por otros locales de la zona.
 
-- Vista `Histórico`: lectura territorial del mercado por distrito, barrio y hexágono.
-- Vista `Oportunidades`: evaluación puntual de locales disponibles o direcciones concretas.
-- Contexto urbano y socioeconómico: renta, población, accesibilidad, equipamientos, avisos e indicadores territoriales.
-- Arquitectura de publicación ligera: frontend estático, datos públicos precalculados y servicios dinámicos solo donde aportan valor.
+**4.º puesto** en la categoría de servicios web, aplicaciones y visualizaciones de los [Premios a la Reutilización de Datos Abiertos del Ayuntamiento de Madrid 2026](https://datos.madrid.es/pages/candidatos-2026).
 
-## Arquitectura
+[![Vista de Histórico con los barrios de Madrid coloreados según la continuidad comercial ajustada.](docs/media/barrios.png)](https://localizate.pages.dev/)
 
-- `front/`: aplicación web en `Next.js`, `TypeScript`, `MapLibre` y `deck.gl`.
-- `back/`: pipeline analítico en Python para construir artefactos, features y exportaciones públicas.
-- `workers/opportunity-geocode/`: worker para geocodificación y resolución de dirección a sección censal.
-- `.github/workflows/`: automatizaciones de build, publicación de datos y despliegue.
-- `docs/`: documentación funcional, técnica y metodológica preparada para una lectura pública.
+## Dos formas de explorar Madrid
 
-La publicación actual sigue un patrón simple:
+**[Histórico](https://localizate.pages.dev/)** permite elegir una actividad y comparar distritos, barrios o hexágonos. También puedes ver cómo ha cambiado la mezcla de negocios desde 2015.
 
-- `Cloudflare Pages` sirve la web estática.
-- `Cloudflare R2` aloja los JSON públicos pesados publicados desde el pipeline de despliegue.
-- `Cloudflare Workers` resuelve la geocodificación bajo demanda.
-- `GitHub Actions` orquesta build, publicación y despliegue.
+**[Oportunidades](https://localizate.pages.dev/oportunidades)** reúne anuncios de venta y alquiler. Prueba con *Gran Vía 28* o pulsa en el mapa. La ficha muestra la sección censal, el tamaño de la muestra, la renta de los residentes y la cercanía al Metro, entre otros datos.
 
-## Arranque local
+## Qué significa ese 91 %
 
-Backend:
+De los 73.327 locales que pudimos seguir y situar en un barrio, 66.946 figuraban abiertos con la misma categoría de actividad en marzo de 2024, 2025 y 2026. El censo permite observar la actividad de un local. Puede haber cambiado de dueño entre dos visitas.
 
-```powershell
-.venv\Scripts\python.exe -m pip install -r back\requirements.txt
-cd back
-$env:PYTHONPATH = "src"
-..\.venv\Scripts\python.exe -m unittest
-```
+Al ordenar las zonas damos menos peso a los porcentajes basados en pocos casos. La [nota metodológica](docs/modeling/continuidad-publicada.md) explica el ajuste, los datos que faltan y qué ocurrió al probar las cifras con años posteriores.
 
-Frontend:
+## Código y datos
 
-```powershell
+| Para consultar | En el repositorio |
+| --- | --- |
+| Cómo se sigue cada local | [Cálculo de continuidad](back/src/localizate/continuity.py) y [prueba temporal](back/scripts/check_continuity.py) |
+| De dónde salen los datos | [Fuentes, cobertura y definiciones](docs/README.md) |
+| Cómo funciona el buscador | [Callejero oficial de Madrid](workers/opportunity-geocode/README.md) |
+| Cómo se construyen los mapas | [Preparación de datos en Python](back/README.md) e [interfaz en Next.js](front/README.md) |
+
+### Ejecutar la web en local
+
+Necesitas Node.js 22 actualizado y Git LFS. El repositorio incluye los datos preparados para el mapa.
+
+```sh
+git clone https://github.com/aleetreny/Localizate.git
+cd Localizate
+git lfs pull
 cd front
-npm install
-npm run typecheck
+cp .env.example .env.local
+npm ci
 npm run dev
 ```
 
-Build estático:
+Abre [localhost:3000](http://localhost:3000). El ejemplo de configuración utiliza el buscador público. Los datos brutos y los modelos experimentales se guardan aparte.
 
-```powershell
-cd front
-npm run build:static
-```
+---
 
-Builders más habituales desde la raíz:
+Proyecto de **[Alejandro Treny Ortega](https://aleetreny.github.io/)** · [GitHub](https://github.com/aleetreny) · [LinkedIn](https://www.linkedin.com/in/aleetreny/) · [YouTube](https://www.youtube.com/@alejandrotrenyortega6798) · [Contacto](mailto:alejandrotreny100@gmail.com)
 
-```powershell
-$env:PYTHONPATH = "back/src"
-.venv\Scripts\python.exe back\scripts\build_frontend_map_artifacts.py
-.venv\Scripts\python.exe back\scripts\build_frontend_opportunity_artifacts.py
-.venv\Scripts\python.exe back\scripts\build_frontend_opportunity_listings.py
-```
-
-## Estructura del repo
-
-```text
-Localízate/
-|- front/                  # web pública
-|- back/                   # pipeline, scripts y tests
-|- workers/                # servicios dinámicos
-|- docs/                   # documentación pública del proyecto
-|- storage/                # datos locales no versionados
-`- .github/workflows/      # automatización de despliegues y refrescos
-```
-
-## Qué no verás al clonar (según `.gitignore`)
-
-Para evitar confusiones: una parte de los artefactos de trabajo y de build no se versiona en Git.
-
-- Entornos y dependencias locales: `.venv/`, `node_modules/`, `.next/`.
-- Datos operativos locales: `storage/raw/`, `storage/data/`, `storage/models/`.
-- Artefactos pesados de datos y modelos (`.parquet`, `.feather`, `.joblib`, `.pkl`, `.sqlite`, `.duckdb`, `.gpkg`, etc.).
-- Parte de los artefactos históricos de mapa en `front/public/data/map/historical/hex-composition/`.
-
-Excepción importante: sí se versiona `front/public/data/opportunities/sections/geometry.geojson` porque es necesario para la visualización pública base.
-
-## Documentación recomendada
-
-- [Resumen del proyecto](docs/project/project-overview.md)
-- [Visión de producto](docs/product/product-overview.md)
-- [Inventario documental](docs/README.md)
-- [Fuentes y contratos de datos](docs/data/raw_data_inventory.md)
-- [Panel socioeconómico por sección](docs/data/section_socioeconomic_panel.md)
-- [Resultados y decisiones de modelado](docs/modeling/survival_canonical.md)
-- [Glosario de categorías comerciales](docs/reference/ACTIVITY_GLOSSARY.md)
-
-## Alcance y límites
-
-El repositorio publica código, documentación y artefactos necesarios para entender el proyecto, pero no incluye el lago de datos bruto, modelos locales intermedios ni credenciales de despliegue. La web no pretende sustituir trabajo de campo, análisis financiero ni validación comercial in situ: es una herramienta de apoyo a la decisión, no una garantía de éxito.
+Datos del [Ayuntamiento de Madrid](https://datos.madrid.es/), [INE](https://www.ine.es/) y [locales.es](https://www.locales.es/). Cartografía de [OpenStreetMap](https://www.openstreetmap.org/copyright) y [CARTO](https://carto.com/attributions).

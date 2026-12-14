@@ -1,5 +1,6 @@
-﻿"use client";
+"use client";
 
+import { normalizeSectionKey, resolveSectionForCoordinate } from "@/lib/section-location";
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { OpportunityMap } from "@/components/opportunity-map";
@@ -129,6 +130,8 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
   const [resolvedAddressLabel, setResolvedAddressLabel] = useState<string | null>(null);
   const [manualSelectionSource, setManualSelectionSource] = useState<ManualSelectionSource>(null);
   const [addressSearchState, setAddressSearchState] = useState<AddressSearchState>({ status: "idle", message: null });
+  const activeSearch = useRef<AbortController | null>(null);
+  useEffect(() => () => activeSearch.current?.abort(), []);
   const detailCardRef = useRef<HTMLElement | null>(null);
   const artifactsSignature = getOpportunityArtifactSignature(artifacts);
 
@@ -161,6 +164,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
         return nextArtifacts.points[0]?.listing_id ?? null;
       });
       if (resetManualSelection) {
+        activeSearch.current?.abort();
         setManualSelection(null);
         setManualSelectionSource(null);
         setResolvedAddressLabel(null);
@@ -294,11 +298,11 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
   }, [filteredPoints, manualSelection, selectedListingId]);
 
   const selectedListing = useMemo(() => {
-    if (manualSelection) {
+    if (manualSelection || addressSearchState.status !== "idle") {
       return null;
     }
     return filteredPoints.find((point) => point.listing_id === selectedListingId) ?? filteredPoints[0] ?? null;
-  }, [filteredPoints, manualSelection, selectedListingId]);
+  }, [filteredPoints, manualSelection, selectedListingId, addressSearchState.status]);
 
   const selectedSectionKey = normalizeSectionKey(manualSelection?.section.section_key ?? selectedListing?.section_key ?? null);
 
@@ -481,19 +485,23 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
 
   const activeStats = useMemo(() => {
     const survivalValues = filteredPoints.map((point) => getPointSurvival(point)).filter(isFiniteNumber);
-    const priceValues = filteredPoints.map((point) => point.price_per_m2_eur).filter(isFiniteNumber);
+    const rentals = filteredPoints.filter((point) => point.operation === "alquiler").length;
+    const mixed = rentals > 0 && rentals < filteredPoints.length;
+    const priceValues = mixed ? [] : filteredPoints.map((point) => point.price_per_m2_eur).filter(isFiniteNumber);
     return {
       selected: filteredPoints.length,
       districts: new Set(filteredPoints.map((point) => point.district_code).filter(Boolean)).size,
       barrios: new Set(filteredPoints.map((point) => buildBarrioScopeKey(point)).filter(Boolean)).size,
       medianSurvival: median(survivalValues),
-      medianPricePerSquareMeter: median(priceValues)
+      priceLabel: mixed ? "Alquiler · Venta" : rentals ? "Alquiler mediano m²/mes" : "Venta mediana m²",
+      priceValue: mixed ? `${rentals} · ${filteredPoints.length - rentals}` : formatPricePerSquareMeter(median(priceValues))
     };
   }, [filteredPoints]);
 
   const isAddressSearchLoading = addressSearchState.status === "loading";
 
   function clearAddressSearchFeedback() {
+    activeSearch.current?.abort();
     setManualSelectionSource(null);
     setResolvedAddressLabel(null);
     setAddressSearchState({ status: "idle", message: null });
@@ -502,6 +510,9 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
   async function handleAddressSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
+    clearAddressSearchFeedback();
+    setManualSelection(null);
+    setActiveMetricId(null);
     const query = addressQuery.trim();
     if (query.length < 4) {
       setAddressSearchState({
@@ -511,10 +522,10 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
       return;
     }
 
-    if (isLoadingSectionGeometry) {
+    if (isLoadingSectionGeometry || !sectionsByKey.size) {
       setAddressSearchState({
         status: "error",
-        message: "Estamos cargando la geometría del mapa. Vuelve a intentar en un momento.",
+        message: "Las secciones del mapa aún no están disponibles. Vuelve a intentarlo en unos segundos.",
       });
       return;
     }
@@ -529,13 +540,17 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
       return;
     }
 
-    setAddressSearchState({ status: "loading", message: "Buscando dirección exacta en Madrid..." });
+    const controller = new AbortController();
+    activeSearch.current = controller;
+    const timer = window.setTimeout(() => controller.abort("timeout"), 12000);
+    setAddressSearchState({ status: "loading", message: "Consultando el callejero de Madrid…" });
 
     try {
-      const response = await fetch(buildOpportunityGeocodeUrl(query), { cache: "no-store" });
+      const response = await fetch(buildOpportunityGeocodeUrl(query), { cache: "no-store", signal: controller.signal });
       const payload = (await response.json()) as unknown;
 
-      if (!response.ok || !isOpportunityAddressGeocodeSuccessResponse(payload)) {
+      if (controller.signal.aborted) return;
+      if (!response.ok || !isOpportunityAddressGeocodeSuccessResponse(payload) || !payload.result.number_match) {
         const errorPayload = isOpportunityAddressGeocodeErrorResponse(payload) ? payload : null;
         setAddressSearchState({
           status: "error",
@@ -554,7 +569,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
       if (!matchedSection) {
         setAddressSearchState({
           status: "error",
-          message: "La dirección cae fuera del área analizada de Madrid o no tiene sección censal asignable.",
+          message: "No podemos asignar una única sección a esta dirección. Comprueba el número o elige un punto cercano en el mapa.",
         });
         return;
       }
@@ -569,16 +584,18 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
       setResolvedAddressLabel(payload.result.display_name);
       setAddressSearchState({
         status: "success",
-        message: payload.result.number_match
-          ? "Dirección localizada. Hemos marcado el punto y seleccionado su sección censal para abrir la ficha contextual."
-          : "Dirección localizada a nivel de calle. No hemos podido confirmar el portal exacto, pero hemos marcado el tramo más probable y su sección censal.",
+        message: "Dirección localizada. Ya puedes consultar la ficha de la zona.",
       });
       revealOnMobile(detailCardRef.current);
     } catch {
+      if (controller !== activeSearch.current || (controller.signal.aborted && controller.signal.reason !== "timeout")) return;
       setAddressSearchState({
         status: "error",
-        message: "La búsqueda falló por un problema de red. Inténtalo de nuevo.",
+        message: "El callejero no responde. Inténtalo de nuevo o elige un punto en el mapa.",
       });
+    } finally {
+      window.clearTimeout(timer);
+      if (controller === activeSearch.current) activeSearch.current = null;
     }
   }
 
@@ -592,7 +609,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
           <h1>Mapa de oportunidades.</h1>
         </div>
 
-        <p className="lede sidebar-lede">{artifacts.meta.subtitle}</p>
+        <p className="lede sidebar-lede">Compara locales en venta o alquiler y consulta qué actividades se mantuvieron en la zona.</p>
 
         <div className="control-group">
           <span className="control-label" id="operation-filter-label">
@@ -616,7 +633,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
             <span className="value">{formatCompact(activeStats.selected)}</span>
           </div>
           <div className="stat-card">
-            <span className="label">Supervivencia Mediana 24m</span>
+            <span className="label">Continuidad mediana 24m</span>
             <span className="value">{formatPercent(activeStats.medianSurvival)}</span>
           </div>
           <div className="stat-card">
@@ -624,22 +641,22 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
             <span className="value">{formatCompact(activeStats.barrios)}</span>
           </div>
           <div className="stat-card">
-            <span className="label">Precio mediano m²</span>
-            <span className="value">{formatPricePerSquareMeter(activeStats.medianPricePerSquareMeter)}</span>
+            <span className="label">{activeStats.priceLabel}</span>
+            <span className="value">{activeStats.priceValue}</span>
           </div>
         </div>
 
         <p className="support-note">
           {isLoadingArtifacts
             ? "Cargando los datos de oportunidades y su contexto espacial. La interfaz aparece primero y los puntos se completan en segundo plano."
-            : "Haz clic en un local para abrir su ficha. Si haces clic en cualquier otro punto del mapa, la lectura se hace con la zona pequeña del censo donde cae ese punto para comparar riesgo, competencia, ingresos, metro y avisos con la misma referencia."}
+            : "Elige un anuncio o pulsa en el mapa. Las direcciones de los anuncios son aproximadas. La continuidad compara locales abiertos en marzo de 2024 con su actividad en marzo de 2025 y 2026."}
         </p>
 
         <section className="address-search-card">
           <div className="eyebrow">Buscar tu local</div>
-          <h2>Ubica una dirección sin usar el puntero</h2>
+          <h2>Busca una dirección de Madrid</h2>
           <p className="address-search-copy">
-            Los locales que aparecen en el mapa vienen de locales.es. Este buscador es para localizar rápidamente tu propio local en mente cuando conoces su calle y número.
+            El callejero municipal permite consultar una dirección aunque no tenga un anuncio en locales.es.
           </p>
 
           <form className="address-search-form" onSubmit={handleAddressSearchSubmit}>
@@ -650,8 +667,14 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
               autoComplete="street-address"
               className="address-search-input"
               id="opportunity-address-query"
-              onChange={(event) => setAddressQuery(event.target.value)}
-              placeholder="Ejemplo: Calle de Bravo Murillo 120"
+              onChange={(event) => {
+                if (addressSearchState.status !== "idle") {
+                  clearAddressSearchFeedback();
+                  setManualSelection(null);
+                }
+                setAddressQuery(event.target.value);
+              }}
+              placeholder="Calle de Bravo Murillo 120"
               value={addressQuery}
             />
             <button
@@ -664,22 +687,26 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
           </form>
 
           {addressSearchState.message ? (
-            <p className="address-search-feedback" data-status={addressSearchState.status}>
+            <p role="status" className="address-search-feedback" data-status={addressSearchState.status}>
               {addressSearchState.message}
             </p>
           ) : (
             <p className="address-search-feedback" data-status="idle">
-              Te llevaremos al punto, resaltaremos la sección y abriremos su lectura contextual igual que al hacer clic en el mapa.
+              Escribe calle y número. Verás la misma ficha que al pulsar en el mapa.
             </p>
           )}
 
           {resolvedAddressLabel ? (
-            <p className="address-search-match">Ultima dirección localizada: {resolvedAddressLabel}</p>
+            <p className="address-search-match">Última dirección localizada · {resolvedAddressLabel}</p>
           ) : null}
         </section>
 
         <section className="detail-card" ref={detailCardRef}>
-          {manualSelection ? (
+          {addressSearchState.status === "error" || isAddressSearchLoading ? (
+            <div className="detail-empty">
+              {isAddressSearchLoading ? "Buscando en el callejero…" : "Selecciona un anuncio o pulsa en el mapa para ver otra ficha."}
+            </div>
+          ) : manualSelection ? (
             <ManualPointDetail
               activeMetricId={activeMetricId}
               headerMetrics={headerMetrics}
@@ -711,9 +738,9 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
         </section>
 
         <section className="info-card">
-          <div className="eyebrow">Actividades recomendadas</div>
-          <h3>{manualSelection ? "Actividades con mejor pronóstico en esta sección" : selectedListing ? "Actividades con mejor pronóstico en este entorno" : "Selecciona un punto"}</h3>
-          <p className="empty-note">Las ordenamos de menor a mayor riesgo estimado para esta zona. En cada tarjeta verás una referencia rápida de cuánto suele aguantar esa actividad a 24 meses y cuánta muestra parecida tenemos cerca.</p>
+          <div className="eyebrow">Actividades de la zona</div>
+          <h3>{manualSelection || selectedListing ? "Mayor continuidad a dos años" : "Selecciona un punto"}</h3>
+          <p className="empty-note">Comparamos locales de la misma actividad en el barrio. Si hay pocos, usamos el distrito y lo indicamos en la tarjeta.</p>
           {activeActivities.length > 0 ? (
             <ActivityList
               activities={activeActivities}
@@ -725,7 +752,7 @@ export function OpportunityShell({ initialArtifacts, initialSectionIndex }: Oppo
                 setActiveMetricId((current) => current === activityRankingMetric.id ? null : activityRankingMetric.id);
               }}
             />
-          ) : <p className="empty-note">Sin ranking predictivo disponible para este entorno.</p>}
+          ) : <p className="empty-note">Faltan locales comparables para ordenar actividades en esta zona.</p>}
         </section>
       </aside>
 
@@ -931,7 +958,7 @@ function ListingDetail({
     <>
       <div className="eyebrow">Local filtrado</div>
       <h2>{point.card_title}</h2>
-      <p className="detail-location">{point.barrio_name}, {point.district_name}</p>
+      <p className="detail-location">{point.barrio_name}, {point.district_name} · {describeContinuity(point)}</p>
       <div className="detail-meta">
         <HeaderMetricChip activeMetricId={activeMetricId} metric={headerMetrics.operation} onMetricSelect={onMetricSelect} />
         <HeaderMetricChip activeMetricId={activeMetricId} metric={headerMetrics.price} onMetricSelect={onMetricSelect} />
@@ -966,11 +993,11 @@ function ManualPointDetail({
 }) {
   return (
     <>
-      <div className="eyebrow">Punto libre</div>
+      <div className="eyebrow">{resolvedAddressLabel ? "Dirección" : "Punto del mapa"}</div>
       <h2>{section.barrio_name}, {section.district_name}</h2>
       <p className="detail-location">Lat {selection.lat.toFixed(5)} · Lon {selection.lng.toFixed(5)} · zona {section.section_key}</p>
       {resolvedAddressLabel ? <p className="detail-subtle">Dirección buscada: {resolvedAddressLabel}</p> : null}
-      <p className="detail-subtle">El punto se interpreta con la zona pequeña del censo donde cae, no como una dirección inventada.</p>
+      <p className="detail-subtle">{describeContinuity(section)}</p>
       <div className="detail-meta">
         <HeaderMetricChip activeMetricId={activeMetricId} metric={headerMetrics.opportunityTier} onMetricSelect={onMetricSelect} />
         <HeaderMetricChip activeMetricId={activeMetricId} metric={headerMetrics.riskPercentile} onMetricSelect={onMetricSelect} />
@@ -1032,7 +1059,7 @@ function ActivityList({
           <strong>{activity.display_label}</strong>
           <ul className="activity-meta-list">
             <li className="activity-meta-item">Locales parecidos cerca: {formatActivitySampleValue(activity.n_locales, activity.source_zone)}</li>
-            <li className="activity-meta-item">Supervivencia (2 años): {formatActivityStabilityValue(activity.survival_24m)}</li>
+            <li className="activity-meta-item">Continuidad a 2 años: {formatActivityStabilityValue(activity.survival_24m)}</li>
           </ul>
         </article>
       ))}
@@ -1666,7 +1693,7 @@ function buildRankingMetric({
     label: "Ranking 3 escalas",
     value: buildRankingHeadline(cityRank, cityTotal, districtRank, districtTotal, barrioRank, barrioTotal),
     summary: `Resume cómo queda ${subject} frente a Madrid, su distrito y su barrio. La lectura gana solidez cuando el buen puesto se sostiene en las tres escalas y no solo en una muy pequeña.`,
-    calculation: "Ordenamos las secciones por menor riesgo predictivo y mostramos el puesto resultante en Madrid, dentro del distrito y dentro del barrio. Cuanto más cerca de #1, más favorable es la lectura.",
+    calculation: "Ordenamos las secciones por mayor continuidad ajustada a dos años y mostramos el puesto resultante en Madrid, dentro del distrito y dentro del barrio. Cuanto más cerca de #1, más favorable es la lectura.",
     breakdownTitle: "Madrid, distrito y barrio",
     breakdownItems: buildRankBreakdownItems({
       cityRank,
@@ -1693,33 +1720,16 @@ function buildActivityRankingMethodMetric({
   return {
     id: `${scopeId}:activity-ranking-method`,
     label: "Cómo interpretar este ranking",
-    value: "Cox + ajuste contextual",
+    value: "Continuidad a dos años",
     summary: topActivity
-      ? `${topActivity.display_label} aparece arriba porque, al simular esa actividad en esta misma ubicación, es la que obtiene el mejor equilibrio entre riesgo previsto por el modelo, encaje histórico de la categoría y solidez de la evidencia disponible.`
-      : "El ranking no ordena por popularidad ni por volumen bruto: compara macrocategorías en esta misma ubicación y coloca arriba las que salen mejor en nuestra lectura de riesgo contextual.",
-    calculation: "La base sale de un modelo de supervivencia tipo Cox, entrenado sobre histórico real de aperturas, cierres y cambios de actividad. Para cada macrocategoría recalculamos el riesgo bruto en esta misma zona con sus variables de contexto. Esa puntuación se transforma a una escala comparable de riesgo y además la contrastamos con el histórico de esa propia categoría para medir su encaje específico. Después combinamos ambas señales con un peso que sube cuando la categoría tiene más eventos observados y un patrón más específico, generando un índice contextual final. Sobre ese índice añadimos penalizaciones suaves si la evidencia solo llega desde distrito o ciudad, o si el soporte estadístico es débil, y con eso ordenamos la lista de menor a mayor riesgo contextual.",
-    breakdownTitle: "Qué entra en juego",
+      ? `${topActivity.display_label} encabeza la lista por su continuidad ajustada a dos años. La referencia incluye ${formatActivitySampleValue(topActivity.n_locales, topActivity.source_zone)}.`
+      : "No hay suficientes locales comparables.",
+    calculation: "Comparamos cada actividad con su media en Madrid. Cuantos menos casos hay, más pesa esa media. Ordenamos de mayor a menor continuidad y, en caso de empate, damos prioridad a la muestra más grande.",
+    breakdownTitle: "Qué locales contamos",
     breakdownItems: [
-      {
-        rank: 1,
-        label: "Modelo base",
-        value: "Modelo Cox",
-        detail: "Simulamos cada macrocategoría en esta misma ubicación y el modelo estima un riesgo bruto usando demografía, renta, competencia, accesibilidad, avisos y resto de señales del entorno.",
-      },
-      {
-        rank: 2,
-        label: "Encaje específico",
-        value: "Encaje por actividad",
-        detail: "No miramos solo el riesgo absoluto: comparamos cada actividad contra su propia distribución histórica para saber si aquí rinde mejor o peor de lo habitual para esa categoría.",
-      },
-      {
-        rank: 3,
-        label: "Orden final",
-        value: "Score contextual",
-        detail: topActivity
-          ? `Combinamos riesgo bruto, encaje por categoría y fortaleza de la evidencia. En el #1 actual eso se traduce en ${formatActivityStabilityValue(topActivity.survival_24m)} de supervivencia a 24 meses con ${formatActivitySampleValue(topActivity.n_locales, topActivity.source_zone)} de muestra comparable cerca.`
-          : "Combinamos riesgo bruto, encaje por categoría y fortaleza de la evidencia. Después penalizamos ligeramente lecturas con soporte más flojo para evitar sobreinterpretar señales débiles.",
-      },
+      { rank: 1, label: "Barrio", value: "Desde 40 locales", detail: "Tienen que figurar abiertos al inicio y tener una categoría reconocible." },
+      { rank: 2, label: "Distrito", value: "Desde 80 locales", detail: "Usamos el distrito cuando faltan casos en el barrio. Si tampoco alcanza el mínimo, omitimos la actividad." },
+      { rank: 3, label: "Revisiones", value: "12 y 24 meses", detail: "Comprobamos si el local sigue abierto con la misma categoría en ambas fechas. Puede haber cambiado de dueño." },
     ],
   };
 }
@@ -1869,7 +1879,7 @@ function buildCompetitionMetric({
     summary: bestActivityLabel
       ? `Resume cuántos locales activos hay en ${sectionSubject} y qué parte del total ya pertenece a la misma categoría amplia que hoy lidera el ranking, ${bestActivityLabel}.`
       : `Resume cuántos locales activos hay en ${sectionSubject} y qué parte del total ya cae en la misma categoría amplia usada como referencia competitiva.`,
-    calculation: "Tomamos el histórico de locales activos observado en la sección usada para puntuar el entorno. La cuota de misma categoría se calcula sobre una familia amplia de actividad, no sobre el epígrafe exacto ni sobre competencia directa uno a uno.",
+    calculation: "Contamos locales abiertos con una actividad identificable en marzo de 2026. La cuota indica qué parte pertenece a la primera actividad de la lista.",
     breakdownTitle: "Lectura competitiva",
     breakdownItems: buildCompetitionBreakdownItems({
       localCount,
@@ -1881,14 +1891,21 @@ function buildCompetitionMetric({
   };
 }
 
+function describeContinuity(location: OpportunitySection | OpportunityPoint) {
+  const scope = location.continuity_zone === "barrio" ? "del barrio" : "de la sección";
+  if (!location.continuity_support) return "Falta el tamaño de la muestra de referencia.";
+  const reason = location.continuity_zone === "barrio" ? " La sección tiene menos de cinco casos." : "";
+  return `Continuidad ajustada de ${formatCompact(location.continuity_support)} locales ${scope}.${reason}`;
+}
+
 function buildPointPrimaryMetrics(point: OpportunityPoint, benchmarks: OpportunityBenchmarkContext | null): MetricDefinition[] {
   return [
     {
       id: `listing:${point.listing_id}:survival:24m`,
-      label: "Supervivencia 24m",
+      label: point.continuity_zone === "barrio" ? "Continuidad barrio 24m" : "Continuidad 24m",
       value: formatPercent(getPointSurvival(point)),
-      summary: "Es la probabilidad esperada de que un local comparable siga activo dentro de 24 meses en este entorno.",
-      calculation: "Partimos de la puntuación de riesgo del modelo para la sección donde cae el local y la transformamos en supervivencia esperada para el horizonte fijo de 24 meses."
+      summary: describeContinuity(point),
+      calculation: "Comprobamos si los locales abiertos en marzo de 2024 seguían abiertos con la misma actividad en marzo de 2025 y marzo de 2026. La media de Madrid pesa más cuando hay pocos casos. Esta cifra describe el entorno y no predice tus ventas."
     },
     buildRankingMetric({
       scopeId: `listing:${point.listing_id}`,
@@ -1941,9 +1958,9 @@ function buildPointPrimaryMetrics(point: OpportunityPoint, benchmarks: Opportuni
     }),
     buildMetroMetric({
       scopeId: `listing:${point.listing_id}`,
-      label: "Metro cercano",
-      summarySubject: "el local",
-      calculationSubject: "el local",
+      label: "Metro de referencia",
+      summarySubject: "la sección",
+      calculationSubject: "un punto de referencia dentro de la sección",
       distance: point.metro_distance_m_start,
       station500: point.metro_station_count_500m_start,
       station1000: point.metro_station_count_1000m_start,
@@ -1971,10 +1988,10 @@ function buildSectionPrimaryMetrics(section: OpportunitySection, benchmarks: Opp
   return [
     {
       id: `section:${section.section_key}:survival:24m`,
-      label: "Supervivencia 24m",
+      label: section.continuity_zone === "barrio" ? "Continuidad barrio 24m" : "Continuidad 24m",
       value: formatPercent(getSectionSurvival(section)),
-      summary: "Es la probabilidad esperada de que un local comparable siga activo dentro de 24 meses en esta sección.",
-      calculation: "Partimos de la puntuación de riesgo agregada de la sección y la transformamos en supervivencia esperada para el horizonte fijo de 24 meses."
+      summary: describeContinuity(section),
+      calculation: "Comprobamos si los locales abiertos en marzo de 2024 seguían abiertos con la misma actividad en marzo de 2025 y marzo de 2026. La media de Madrid pesa más cuando hay pocos casos. Esta cifra describe el entorno y no predice tus ventas."
     },
     buildRankingMetric({
       scopeId: `section:${section.section_key}`,
@@ -2029,7 +2046,7 @@ function buildSectionPrimaryMetrics(section: OpportunitySection, benchmarks: Opp
       scopeId: `section:${section.section_key}`,
       label: "Metro de referencia",
       summarySubject: "la sección",
-      calculationSubject: "el centroide de la sección",
+      calculationSubject: "un punto de referencia dentro de la sección",
       distance: section.metro_distance_m_start,
       station500: section.metro_station_count_500m_start,
       station1000: section.metro_station_count_1000m_start,
@@ -2190,7 +2207,7 @@ function buildContextMetrics({
       label: "Equipamientos cerca",
       value: facilitiesTier || "Sin datos",
       summary: buildFacilitiesSummary(facilitiesTier, facilities200m, facilities500m, facilities1000m),
-      calculation: "Contamos equipamientos públicos (BiciMAD, colegios, parques, deportivos, culturales, bibliotecas, mercados, etc.) en radios de 200 m, 500 m y 1 km desde la ubicación del local usando distancia haversine sobre coordenadas WGS-84. Como esos radios son acumulados, en el detalle visible los convertimos a tramos no solapados: 0-200 m, 200-500 m y 500 m-1 km.",
+      calculation: "Medimos la distancia en línea recta desde un punto de referencia dentro de la sección. Cada equipamiento se cuenta una sola vez en el desglose, según esté a menos de 200 m, entre 200 y 500 m o entre 500 m y 1 km.",
       breakdownTitle: "Equipamientos por categoría",
       breakdownItems: buildFacilitiesBreakdownItems(facilitiesByCategory),
       breakdownEmptyText: "Sin datos de equipamientos disponibles para esta ubicación."
@@ -2464,9 +2481,9 @@ function buildRiskIndexSourceLabel(source: RiskIndexDisplaySource) {
 }
 
 function buildRiskIndexCalculation(source: RiskIndexDisplaySource) {
-  const baseCalculation = "Usamos el índice 0-1 de riesgo relativo de la unidad pequeña visible (sección o hexágono) cuando está disponible.";
+  const baseCalculation = "Ordenamos las secciones de Madrid de mayor a menor continuidad ajustada a dos años.";
   if (source === "section") {
-    return `${baseCalculation} Está normalizado en escala 0-1 y resume la combinación de señales del entorno: cuanto más alto es el índice, más exigente es la zona.`;
+    return `${baseCalculation} El índice expresa su posición entre 0 y 1. Si hay menos de cinco casos, la sección toma la continuidad de su barrio.`;
   }
 
   if (source === "none") {
@@ -2485,7 +2502,7 @@ function buildRiskIndexSummary(riskIndex: number | null, source: RiskIndexDispla
     return `La unidad pequeña visible no tiene índice disponible y mostramos la media del ${buildRiskIndexSourceLabel(source)}: ${formatRiskIndexValue(riskIndex)}.`;
   }
 
-  return `Índice 0-1 de riesgo de la unidad pequeña visible. Valores más altos implican mayor riesgo relativo en esta zona.`;
+  return `Cuanto más bajo es el índice, mayor fue la continuidad ajustada de la zona.`;
 }
 
 function buildRiskIndexBreakdownItems({
@@ -2502,7 +2519,7 @@ function buildRiskIndexBreakdownItems({
   barrioName: string;
 }): MetricBreakdownItem[] {
   const visibleDetail = displaySource === "section"
-    ? "Unidad pequeña visible (sección o hexágono)"
+    ? "Sección seleccionada"
     : displaySource === "barrio"
       ? "Sin índice en unidad pequeña: usamos media del barrio"
       : displaySource === "district"
@@ -3086,7 +3103,7 @@ function buildIncomeSummary({
   referenceYear: number | null;
   outlierAdjusted: boolean;
 }) {
-  const parts = [`Estimación de ingresos ${subject}.`];
+  const parts = [`Renta neta media anual por persona ${subject}.`];
 
   if (outlierAdjusted) {
     parts.push("El dato fino de la zona salía incoherente y se ha sustituido por la referencia del distrito.");
@@ -3120,18 +3137,18 @@ function buildIncomeCalculation({ granularityUsed, outlierAdjusted }: { granular
 
 function buildOpportunityTierSummary(value: string) {
   if (value === "Alta") {
-    return "La sección cae dentro del tramo más defensivo del mapa de oportunidades. Sigue exigiendo validar local, renta y competencia, pero parte de una lectura comparativamente favorable en Madrid.";
+    return "La continuidad ajustada está entre las más altas de Madrid. La etiqueta solo resume el historial de la zona.";
   }
   if (value === "Sólida") {
-    return "La sección está en un tramo favorable, aunque ya no tan selecto como Alta. Suele combinar una base razonable de contexto con riesgo por debajo de buena parte de la ciudad.";
+    return "La continuidad ajustada superó a la de más de la mitad de las secciones de Madrid.";
   }
   if (value === "Intermedia") {
-    return "La sección está en una zona media del mapa. No es una mala lectura por sí sola, pero conviene apoyarse más en competencia, metro, demografía y encaje de actividad.";
+    return "La continuidad ajustada quedó en la franja media de las secciones de Madrid.";
   }
   if (value === "Frágil") {
-    return "La sección cae en el tramo más exigente del mapa. No invalida una apertura, pero sí exige una tesis más fuerte sobre producto, precio, ubicación exacta y demanda.";
+    return "La zona está entre las de menor continuidad ajustada. Conviene revisar los cambios de actividad antes de decidir.";
   }
-  return "No hay suficiente señal para ubicar esta sección en un tramo cualitativo de oportunidad.";
+  return "Faltan datos para comparar esta sección con Madrid.";
 }
 
 function buildOpportunityTierBreakdownItems(activeTier: string): MetricBreakdownItem[] {
@@ -3140,7 +3157,7 @@ function buildOpportunityTierBreakdownItems(activeTier: string): MetricBreakdown
       rank: 1,
       label: "Alta",
       value: "P0-P20",
-      detail: activeTier === "Alta" ? "Tu sección cae aquí" : "Tramo más defensivo",
+      detail: activeTier === "Alta" ? "Tu sección cae aquí" : "Mayor continuidad",
     },
     {
       rank: 2,
@@ -3158,7 +3175,7 @@ function buildOpportunityTierBreakdownItems(activeTier: string): MetricBreakdown
       rank: 4,
       label: "Frágil",
       value: "P71-P100",
-      detail: activeTier === "Frágil" ? "Tu sección cae aquí" : "Tramo más exigente",
+      detail: activeTier === "Frágil" ? "Tu sección cae aquí" : "Menor continuidad",
     },
   ];
 }
@@ -3175,8 +3192,10 @@ function computeDistributionPercentile(values: number[], currentValue: number | 
     return null;
   }
 
-  const lessOrEqual = values.filter((value) => value <= currentValue).length;
-  return lessOrEqual / values.length;
+  if (values.length < 2) return null;
+  const below = values.filter((value) => value < currentValue).length;
+  const tied = values.filter((value) => value === currentValue).length;
+  return (below + tied / 2) / values.length;
 }
 
 function formatListingPercentileDetail(value: number | null, label: string) {
@@ -3263,10 +3282,10 @@ function buildRankingHeadline(
 
 function buildMetricWhyUseful(metric: MetricDefinition) {
   if (metric.id.includes(":survival:")) {
-    return "Te sirve para comparar de un vistazo qué entornos aguantan mejor una apertura parecida a 24 meses.";
+    return "Puedes comparar dónde se mantuvo una mayor proporción de los locales que ya estaban abiertos.";
   }
   if (metric.id.endsWith(":operation-chip")) {
-    return "Te ayuda a entender si el entorno se está moviendo más en compra o en alquiler, algo útil para leer liquidez, perfil de demanda y tipo de mercado disponible.";
+    return "Te indica si en la selección de anuncios de la zona predominan la venta o el alquiler.";
   }
   if (metric.id.endsWith(":price-chip") || metric.id.endsWith(":area-chip")) {
     return "Te da una referencia rápida de si este anuncio entra pequeño, grande, barato o caro frente a los comparables inmediatos de la misma operación.";
@@ -3275,22 +3294,22 @@ function buildMetricWhyUseful(metric: MetricDefinition) {
     return "Condensa el percentil de riesgo en un lenguaje más rápido de leer, útil para filtrar primero y entrar después al detalle de ranking, competencia o demografía.";
   }
   if (metric.id.endsWith(":risk-percentile")) {
-    return "Te permite entender si estás en una zona estructuralmente más delicada o más favorable que la media de Madrid sin tener que interpretar el valor bruto del modelo.";
+    return "Sirve para situar la continuidad de la zona respecto al resto de Madrid.";
   }
   if (metric.id.endsWith(":ranking")) {
     return "Te ayuda a priorizar ubicaciones sin perder contexto: ves si la buena lectura se sostiene en Madrid, dentro del distrito y dentro del barrio.";
   }
   if (metric.id.endsWith(":activity-ranking-method")) {
-    return "Te abre la caja negra del ranking: explica qué parte viene del modelo de supervivencia, qué parte es ajuste por categoría y cómo se resuelve el orden final de la lista.";
+    return "Permite comprobar con cuántos locales se compara cada actividad y a qué zona pertenecen.";
   }
   if (metric.id.endsWith(":income")) {
     return "Aporta contexto de poder adquisitivo y ayuda a valorar si el entorno puede sostener conceptos de ticket medio más alto o más sensible a precio.";
   }
   if (metric.id.endsWith(":metro")) {
-    return "Es útil para estimar accesibilidad y paso potencial, especialmente en actividades que dependen de conveniencia o tráfico peatonal.";
+    return "Te orienta sobre la cercanía del Metro. El recorrido a pie puede ser más largo.";
   }
   if (metric.id.endsWith(":facilities")) {
-    return "Resume la dotación pública cercana sin mezclar radios acumulados, así que te deja ver mejor qué queda realmente pegado al punto y qué exige un paseo algo más largo.";
+    return "Permite comparar qué servicios públicos hay cerca del punto de referencia de cada sección.";
   }
   if (metric.id.endsWith(":residential-base")) {
     return "Sirve para leer primero cuánta gente vive alrededor y, al abrir el detalle, distinguir si esa base está muy concentrada o más extendida.";
@@ -3330,13 +3349,13 @@ function buildMetricExample(metric: MetricDefinition) {
     return "Ejemplo: Intermedia no significa que el punto sea malo, sino que cae en la banda central del mapa y necesita más contraste con competencia, ranking de actividades y resto de contexto antes de priorizarlo.";
   }
   if (metric.id.endsWith(":risk-percentile")) {
-    return "Ejemplo: un P85 implica que esta sección tiene más riesgo histórico que aproximadamente el 85% de Madrid y solo mejora frente al 15% restante.";
+    return "P85 sitúa la sección entre el 15 % con mayor riesgo relativo de Madrid. Es una posición en la lista, no un 85 % de probabilidad de cierre.";
   }
   if (metric.id.endsWith(":ranking")) {
     return "Ejemplo: Top 5% Madrid con #3 de 41 en distrito y #1 de 8 en barrio significa que la buena lectura no depende solo de un ámbito, sino que se sostiene también cerca del local.";
   }
   if (metric.id.endsWith(":activity-ranking-method")) {
-    return "Ejemplo: dos categorías pueden tener una supervivencia parecida, pero si una sale mejor en el modelo Cox y además encaja mejor frente a su propio histórico, subirá puestos aunque la otra tenga más locales observados.";
+    return "Con 30 comercios de la misma actividad en el barrio, buscamos al menos 80 en el distrito antes de incluirla.";
   }
   if (metric.id.endsWith(":residential-base")) {
     return "Ejemplo: 1,3 mil residentes en la tarjeta y 27.211 hab/km² en el detalle pueden convivir si la sección apenas ocupa unas pocas hectáreas; no es una contradicción, sino una zona pequeña y compacta.";
@@ -3405,163 +3424,4 @@ function isOpportunityAddressGeocodeErrorResponse(
 
   const candidate = payload as Partial<OpportunityAddressGeocodeErrorResponse>;
   return candidate.ok === false && typeof candidate.error === "string";
-}
-
-function normalizeSectionKey(value: string | number | null | undefined) {
-  if (typeof value !== "string" && typeof value !== "number") {
-    return null;
-  }
-
-  const key = String(value).trim();
-  if (!key) {
-    return null;
-  }
-
-  if (/^\d+$/.test(key) && key.length < 5) {
-    return key.padStart(5, "0");
-  }
-
-  return key;
-}
-
-function resolveSectionForCoordinate(
-  sectionGeometry: OpportunitySectionFeatureCollection,
-  lng: number,
-  lat: number,
-  sectionsByKey: ReadonlyMap<string, OpportunitySection>,
-) {
-  for (const feature of sectionGeometry.features) {
-    if (!feature.geometry || !feature.properties?.section_key) {
-      continue;
-    }
-
-    if (!isPointInsideSectionGeometry(lng, lat, feature.geometry.type, feature.geometry.coordinates)) {
-      continue;
-    }
-
-    const sectionKey = normalizeSectionKey(feature.properties.section_key);
-    if (!sectionKey) {
-      continue;
-    }
-
-    const section = sectionsByKey.get(sectionKey);
-    if (section) {
-      return section;
-    }
-  }
-
-  return null;
-}
-
-function isPointInsideSectionGeometry(
-  lng: number,
-  lat: number,
-  geometryType: "Polygon" | "MultiPolygon",
-  coordinates: unknown,
-) {
-  if (geometryType === "Polygon") {
-    const polygonRings = coordinates as number[][][];
-    return isPointInsidePolygonRings(lng, lat, polygonRings);
-  }
-
-  const polygons = coordinates as number[][][][];
-  for (const polygonRings of polygons) {
-    if (isPointInsidePolygonRings(lng, lat, polygonRings)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isPointInsidePolygonRings(lng: number, lat: number, polygonRings: number[][][]) {
-  if (!polygonRings || polygonRings.length === 0) {
-    return false;
-  }
-
-  const [outerRing, ...innerRings] = polygonRings;
-  if (!isPointInsideRing(lng, lat, outerRing)) {
-    return false;
-  }
-
-  for (const holeRing of innerRings) {
-    if (isPointInsideRing(lng, lat, holeRing)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function isPointInsideRing(lng: number, lat: number, ring: number[][]) {
-  if (!ring || ring.length < 3) {
-    return false;
-  }
-
-  let inside = false;
-
-  for (let index = 0, previousIndex = ring.length - 1; index < ring.length; previousIndex = index, index += 1) {
-    const currentVertex = ring[index];
-    const previousVertex = ring[previousIndex];
-
-    if (!currentVertex || !previousVertex || currentVertex.length < 2 || previousVertex.length < 2) {
-      continue;
-    }
-
-    const currentLng = currentVertex[0];
-    const currentLat = currentVertex[1];
-    const previousLng = previousVertex[0];
-    const previousLat = previousVertex[1];
-
-    if (isPointOnSegment(lng, lat, previousLng, previousLat, currentLng, currentLat)) {
-      return true;
-    }
-
-    const crossesRay = ((currentLat > lat) !== (previousLat > lat))
-      && (lng < ((previousLng - currentLng) * (lat - currentLat)) / ((previousLat - currentLat) || 1e-12) + currentLng);
-
-    if (crossesRay) {
-      inside = !inside;
-    }
-  }
-
-  return inside;
-}
-
-function isPointOnSegment(
-  pointLng: number,
-  pointLat: number,
-  startLng: number,
-  startLat: number,
-  endLng: number,
-  endLat: number,
-) {
-  const epsilon = 1e-10;
-
-  const deltaLng = endLng - startLng;
-  const deltaLat = endLat - startLat;
-  const segmentLengthSquared = (deltaLng ** 2) + (deltaLat ** 2);
-
-  // GeoJSON rings are usually closed (first point repeated at the end), which
-  // creates a zero-length segment in the scan. Avoid treating every point as
-  // collinear with that degenerate edge.
-  if (segmentLengthSquared <= epsilon) {
-    const distanceSquared = ((pointLng - startLng) ** 2) + ((pointLat - startLat) ** 2);
-    return distanceSquared <= epsilon;
-  }
-
-  const cross = ((pointLat - startLat) * deltaLng) - ((pointLng - startLng) * deltaLat);
-  if (Math.abs(cross) > epsilon) {
-    return false;
-  }
-
-  const dot = ((pointLng - startLng) * deltaLng) + ((pointLat - startLat) * deltaLat);
-  if (dot < -epsilon) {
-    return false;
-  }
-
-  if (dot - segmentLengthSquared > epsilon) {
-    return false;
-  }
-
-  return true;
 }

@@ -1,11 +1,11 @@
-﻿"use client";
+"use client";
 
 import { useState, useRef, useEffect } from "react";
 
 const TABS = [
-  { id: "intro", label: "El Proyecto" },
+  { id: "intro", label: "El proyecto" },
   { id: "tour", label: "Recorrido" },
-  { id: "data", label: "Datos y Modelos" },
+  { id: "data", label: "Datos y método" },
   { id: "context", label: "Limitaciones" },
 ];
 
@@ -109,24 +109,24 @@ export function AboutProject() {
             <div className="about-project-content" ref={contentRef}>
               {activeTab === "intro" && (
                 <div className="about-project-section">
-                  <h3>¿Qué es Localízate?</h3>
+                  <h3>¿Dónde abrirías una cafetería?</h3>
                   <p>
-                    Localízate es una herramienta analítica y de visualización creada como parte de un proyecto de innovación de datos abiertos para el <strong>Ayuntamiento de Madrid</strong>.
+                    Puedes empezar por un barrio o por el local que acabas de ver en una calle. Localízate te enseña qué actividades se mantuvieron allí, qué otros negocios hay alrededor y cuánto piden por los locales anunciados.
                   </p>
-                  <h3>¿Para qué sirve y qué valor aporta?</h3>
                   <p>
-                    Sirve para mitigar la incertidumbre al abrir un nuevo negocio en la ciudad. El objetivo es proporcionar información predictiva y descriptiva sobre diferentes zonas de Madrid para ayudar a emprendedores a entender sus probabilidades de éxito basándose en la supervivencia demostrada por los locales circundantes históricamente.
+                    En Histórico puedes seguir la evolución del comercio desde 2015. En Oportunidades puedes buscar una dirección, comparar anuncios de venta o alquiler y consultar los datos de la zona.
                   </p>
-                  <h3>¿Qué información puedo consultar?</h3>
+                  <h3>El proyecto</h3>
                   <p>
-                    Datos de supervivencia histórica de los locales (cuánto aguantan abiertos), niveles de vulnerabilidad por zona, 
-                    métricas socioeconómicas (renta, población), competencia activa, número de avisos ciudadanos (por limpieza u otras razones) 
-                    y distancias a servicios esenciales como estaciones de Metro o equipamientos públicos.
+                    Creado por <a href="https://aleetreny.github.io/">Alejandro Treny Ortega</a>. Localízate quedó en 4.º lugar en la categoría de servicios web, aplicaciones y visualizaciones de los <a href="https://datos.madrid.es/pages/candidatos-2026">Premios a la Reutilización de Datos Abiertos del Ayuntamiento de Madrid 2026</a>.
                   </p>
-                  <h3>Stack y despliegue del proyecto</h3>
-                  <p>
-                    El pipeline estadístico se basa en procesos en entorno asíncrono con Python. Posteriormente el frontend web orienta su arquitectura mediante el framework <strong>Next.js</strong> y componentes cartográficos MapLibre. Para lograr tiempos de latencia ínfimos, la web se exporta estáticamente. Todo el despliegue final está orquestado a través de flujos en <strong>GitHub Actions</strong>, y servido a través de ecosistemas resilientes: <strong>Cloudflare Pages</strong> para la red de entrega global estática, <strong>Cloudflare R2</strong> como datalake público estructurado mediante json estáticos pre-calculados, y <strong>Cloudflare Workers</strong> que aloja resoluciones dinámicas bajo demanda (como el geocoder por calle de la sección de oportunidades).
-                  </p>
+                  <div className="project-links">
+                    <a href="https://github.com/aleetreny/Localizate">Código en GitHub</a>
+                    <a href="https://github.com/aleetreny/Localizate/blob/main/docs/modeling/continuidad-publicada.md">Metodología</a>
+                    <a href="https://www.youtube.com/watch?v=oI6ChgJu5iE">Vídeo</a>
+                    <a href="https://www.linkedin.com/in/aleetreny/">LinkedIn</a>
+                    <a href="mailto:alejandrotreny100@gmail.com">Contacto</a>
+                  </div>
                 </div>
               )}
 
@@ -136,7 +136,7 @@ export function AboutProject() {
                   <div className="tour-grid">
                     <div className="tour-card stat-card">
                       <h4 className="label">1. Pestaña "Histórico"</h4>
-                      <p>Muestra el comportamiento agregado a largo plazo. Puedes seleccionar un tipo de negocio (ej. Bar y cafetería) y explorar cómo le va a lo largo de toda la ciudad. Los colores y el mapa te ayudarán a detectar si un barrio es seguro o arriesgado para esa actividad.</p>
+                      <p>Elige una actividad para ver qué porcentaje de locales se mantuvo en cada zona. El color compara su posición en Madrid. Pulsa una zona para ver la muestra y su evolución.</p>
                     </div>
                     <div className="tour-card stat-card">
                       <h4 className="label">2. Escalas del mapa</h4>
@@ -144,11 +144,11 @@ export function AboutProject() {
                     </div>
                     <div className="tour-card stat-card">
                       <h4 className="label">3. Pestaña "Oportunidades"</h4>
-                      <p>Si la vista de Histórico te ayuda a entender el mercado general, esta pestaña te ayuda a <strong>evaluar una ubicación en concreto</strong>. Ves locales vacíos (disponibles) por Madrid y puedes abrir una ficha que te recomienda qué negocio montar allí según algoritmos de supervivencia y dotaciones cercanas.</p>
+                      <p>Compara anuncios de venta o alquiler. Elige uno y consulta las actividades con mayor continuidad en su barrio o distrito.</p>
                     </div>
                     <div className="tour-card stat-card">
                       <h4 className="label">4. Búsqueda de dirección</h4>
-                      <p>Dentro de Oportunidades, no solo puedes ver los locales vacíos sugeridos, sino introducir la dirección de un lugar concreto en mente y obtener un informe comercial completo de la sección de características únicas de ese punto en la calle.</p>
+                      <p>Escribe una dirección o pulsa en el mapa. La ficha describe su sección censal, que puede abarcar varias calles.</p>
                     </div>
                   </div>
                 </div>
@@ -158,24 +158,25 @@ export function AboutProject() {
                 <div className="about-project-section">
                   <h3>Fuentes de Datos</h3>
                   <p>
-                    Toda la información ha sido modelada partiendo principalmente del catálogo de datos de <strong>datos.madrid.es</strong> y enriquecida con otras fuentes primarias. El repositorio base cruza múltiples universos estadísticos:
+                    La mayor parte de los datos procede del <a href="https://datos.madrid.es/">Ayuntamiento de Madrid</a>. También usamos datos del INE y anuncios de locales.es.
                   </p>
                   <ul>
-                    <li>Censo de locales y sus actividades (histórico mensual desde 2015).</li>
+                    <li>Censo de locales y actividades desde 2015.</li>
+                    <li><a href="https://datos.madrid.es/dataset/213605-0-callejero-oficial-madrid/downloads">Callejero oficial de Madrid</a> para las búsquedas por dirección. Diciembre de 2026, <a href="https://creativecommons.org/licenses/by/4.0/deed.es">CC BY 4.0</a>.</li>
                     <li>Padrón municipal (habitantes, rangos de edad, población extranjera).</li>
-                    <li>Renta por hogar del distrito o la sección censal (fuente: INE).</li>
+                    <li>Renta neta media anual por persona, según el INE.</li>
                     <li>Avisos ciudadanos en el barrio/distrito (ej: limpieza, vía pública).</li>
                     <li>Equipamientos públicos y privados de la ciudad (colegios, salud, deporte, zonas verdes).</li>
                     <li>Distancias calculadas a la red de Metro oficial de Madrid y su densidad.</li>
                     <li>Inspecciones de consumo e índices de vulnerabilidad (IGUALA).</li>
                   </ul>
 
-                  <h3>Modelos Analíticos Utilizados</h3>
+                  <h3>Cómo calculamos la continuidad</h3>
                   <p>
-                    Este no es un mapa basado simplemente en medias o recuentos. Empleamos técnicas a la vanguardia del <strong>Machine Learning</strong>, profundizando en el área del <strong>Análisis de Supervivencia (Survival Analysis)</strong>. En particular, nuestro sistema se fundamenta en arquitecturas predictivas avanzadas como los <strong>Random Survival Forests (RSF)</strong> y la regresión de riesgos proporcionales de <strong>Cox</strong>. 
+                    Seguimos locales que figuraban abiertos en marzo de 2024 con una actividad identificable. Para contar como continuidad a dos años, debían seguir abiertos con la misma categoría en marzo de 2025 y marzo de 2026. Si falta información para decidirlo, excluimos el caso del cálculo.
                   </p>
                   <p>
-                    En lugar de limitarnos a clasificar si un negocio tendrá éxito o no de forma binaria, estos modelos aprenden de todo el histórico censal de la última década para predecir <em>cuánto tiempo es probable que sobreviva</em> un local en unas coordenadas específicas. El output más útil que obtenemos de estas inferencias es la <strong>métrica de riesgo</strong>, la cual materializamos de varias maneras a lo largo de toda la web en función de la finalidad buscada. Las principales señales que extrae nuestro algoritmo de machine learning incluyen la identidad del comercio, la saturación competitiva en su hexágono, y la atracción peatonal latente según infraestructuras.
+                    En Histórico ves la proporción observada. Para comparar zonas y ordenar actividades, ajustamos la proporción hacia la media de Madrid. Esa media pesa más cuando hay pocos locales. El índice de riesgo indica una posición relativa entre 0 y 1. Cuanto más bajo, mayor continuidad ajustada.
                   </p>
                 </div>
               )}
@@ -184,20 +185,20 @@ export function AboutProject() {
                 <div className="about-project-section">
                   <h3>Contexto y Limitaciones</h3>
                   <p>
-                    Queremos ser muy transparentes sobre la fiabilidad de lo que mostramos. Existen desafíos y dificultades con las que tratamos de forma diaria:
+                    El censo permite seguir un local, pero no conocer sus ventas ni saber si cambió de propietario entre dos revisiones.
                   </p>
                   <ul className="limitations-list">
-                    <li><strong>Decalajes en el Censo:</strong> El dato municipal del censo de locales a veces sufre retrasos en reportar un cierre real (el epígrafe se queda "vivo" después de que echasen la persiana). Tratamos de usar técnicas de limpieza y alisamiento, pero el error geográfico basal existe.</li>
-                    <li><strong>Falta de datos de Renta actualizados:</strong> El dato más detallado público de renta no es en tiempo real y el último consolidado es de 2023, por lo que aplicamos un acarreo asumiendo la renta disponible cercana, que imputamos cuando no hay registro para tu manzana.</li>
-                    <li><strong>Categorización de "Locales sin datos":</strong> Una porción considerable de la muestra original viene sin epígrafe claro (casi un 30%). Se han modelado cuidadosamente omitiéndolos al buscar patrones comerciales específicos pero incluyéndolos en promedios generales para no deformar la densidad mostrada.</li>
-                    <li><strong>Los hexágonos donde hay muy pocos locales (Soporte Débil):</strong> Cuando veas "Sin muestra" confía en esa honestidad. A nuestro modelo le exigimos un mínimo (por ejemplo al nivel Malla Grande no forzamos predicciones a ciegas con pocos registros).</li>
-                    <li><strong>Disponibilidad de Anuncios:</strong> Para los locales que mostramos como anuncios reales en Oportunidades, solo extraemos los disponibles en portales como <em>locales.es</em>. No representan la totalidad de locales comerciales disponibles en Madrid. Por ello, si conoces de un local que no aparece, puedes seleccionar libremente su punto en el mapa o introducir su dirección para analizarlo.</li>
-                    <li><strong>Límites del Servicio de Direcciones:</strong> La funcionalidad de búsqueda directa por dirección hace uso de un proveedor externo de geocodificación. Debido a esto, la búsqueda puede fallar ocasionalmente si se superan los límites de las solicitudes permitidas por ese servicio.</li>
+                    <li><strong>Fechas.</strong> Los cambios pueden tardar en aparecer en el censo. Entre dos revisiones anuales puede haber cierres y reaperturas.</li>
+                    <li><strong>Renta.</strong> Usamos datos de 2023. Si falta la cifra de una sección, indicamos cuándo usamos el distrito o Madrid.</li>
+                    <li><strong>Actividad.</strong> Agrupamos negocios similares. Un cambio dentro del mismo grupo puede pasar inadvertido.</li>
+                    <li><strong>Muestra.</strong> Con pocos locales, un solo cambio altera mucho el porcentaje. En Oportunidades usamos el barrio si la sección tiene menos de cinco casos.</li>
+                    <li><strong>Anuncios.</strong> Mostramos una selección de locales.es con ubicación aproximada. Confirma dirección, precio y disponibilidad con el anunciante.</li>
+                    <li><strong>Direcciones.</strong> Si la búsqueda no reconoce una dirección, puedes elegir el punto en el mapa.</li>
                   </ul>
                   
-                  <h3>Contexto Adicional Relevante</h3>
+                  <h3>Evolución anual</h3>
                   <p>
-                    El trabajo algorítmico detrás se soporta con pipelines analíticos en Python (Pandas/Scikit-survival). El pipeline actual requiere cruzar espacialmente cada mes de los últimos diez años (una barbaridad computacional) para dar al frontend unos archivos ultra aligerados y estáticos (artifacts <code>.json</code>) con todo masticado, para que tu experiencia en esta interfaz sea en tiempo real, sin tiempos de carga de la base de datos principal.
+                    La evolución anual usa el último corte disponible de cada año desde 2015. La continuidad se calcula con las mismas fechas de inicio y seguimiento para todos los locales comparados.
                   </p>
                 </div>
               )}

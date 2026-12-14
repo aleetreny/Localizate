@@ -1,52 +1,16 @@
-# Resumen del proyecto
+# Cómo se publica Localízate
 
-## Resumen ejecutivo
+La web combina dos calendarios. Los indicadores históricos se reconstruyen al cerrar una cohorte de locales. La selección de anuncios se comprueba mensualmente. Un anuncio nuevo recibe el contexto de su sección sin recalcular el historial de todo Madrid.
 
-Localízate es un proyecto de inteligencia comercial para Madrid basado en datos abiertos, analítica geoespacial y modelado de supervivencia. Su salida principal es una web pública con dos lecturas complementarias:
+## Del censo al mapa
 
-- `Histórico`: cómo se comporta el tejido comercial por zona y categoría.
-- `Oportunidades`: cómo leer una ubicación concreta, ya sea desde un local disponible o desde una dirección introducida por la persona usuaria.
+1. [Python](../../back/README.md) reúne los ficheros del Ayuntamiento y el INE. Conserva los cortes de origen, normaliza las actividades y asigna los locales a distritos, barrios y hexágonos.
+2. [El cálculo de continuidad](../../back/src/localizate/continuity.py) identifica los locales comparables. Los generadores guardan tablas agregadas, límites territoriales y fichas en [los datos públicos](../../front/public/data).
+3. [Las pruebas de publicación](../../front/tests/section-location.test.mjs) vuelven a situar los anuncios sobre los polígonos y contrastan la ficha, el orden de las zonas y los recuentos del mapa.
+4. [GitHub Actions](../../.github/workflows) publica los datos en Cloudflare R2, la web estática en Pages y el [callejero](../../workers/opportunity-geocode/README.md) en un Worker independiente.
 
-Web pública: https://localizate.pages.dev/
+## Qué se puede reproducir
 
-## Qué publica este repositorio
+El código de la [web](../../front/README.md), los datos agregados y el índice municipal de direcciones se pueden usar desde un clon. Para reconstruir los indicadores desde cero hacen falta los archivos originales y los cortes procesados que se enumeran en la [metodología](../modeling/continuidad-publicada.md). Las credenciales de publicación se gestionan por separado.
 
-- El código del frontend, backend y worker de geocodificación.
-- Los workflows de publicación y despliegue.
-- La documentación funcional, técnica y metodológica.
-- Los artefactos públicos necesarios para entender la estructura del producto.
-
-## Qué no publica este repositorio
-
-- Credenciales, tokens o configuración sensible de despliegue.
-- El lago de datos bruto completo de trabajo.
-- Artefactos locales intermedios de entrenamiento almacenados en `storage/`.
-
-## Stack
-
-- `Python` para pipeline, integración de fuentes, modelado y generación de artefactos.
-- `Next.js` + `TypeScript` para la experiencia web.
-- `MapLibre` + `deck.gl` para cartografía interactiva.
-- `Cloudflare Pages`, `Cloudflare R2` y `Cloudflare Workers` para la capa de publicación.
-- `GitHub Actions` para automatizar refrescos y despliegues.
-
-## Estado actual
-
-- La web pública está desplegada y operativa.
-- El frontend se exporta de forma estática.
-- Los datos públicos pesados pueden servirse desde almacenamiento externo.
-- El repositorio está preparado para revisarse como entrega técnica y funcional.
-
-## Documentación clave
-
-- [Visión de producto](../product/product-overview.md)
-- [Auditoría inicial](initial-audit.md)
-- [Roadmap público](roadmap.md)
-- [Inventario documental general](../README.md)
-
-## Límites reconocidos
-
-- Algunas fuentes municipales tienen desfases temporales y huecos puntuales.
-- La renta de detalle no es en tiempo real y requiere criterio de continuidad.
-- La lectura del modelo debe entenderse como apoyo a la decisión, no como certeza determinista.
-- Las oportunidades publicadas no representan todo el mercado, sino el conjunto de listings integrados por el pipeline actual.
+[Guía de uso](../product/product-overview.md) · [Fuentes y documentación](../README.md)

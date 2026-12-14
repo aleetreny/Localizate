@@ -68,7 +68,7 @@ export type ZoneAggregate = {
   avg_risk_ensemble: number;
   avg_risk_percentile: number;
   event_rate: number;
-  duration_median_months: number;
+  duration_median_months: number | null;
   survival_12m: number | null;
   survival_24m: number | null;
   support_12m: number;
@@ -311,6 +311,8 @@ export type OpportunityPoint = {
   barrio_name: string;
   risk_score: number;
   risk_percentile: number;
+  continuity_zone?: "section" | "barrio";
+  continuity_support?: number;
   expected_survival_12m: number | null;
   expected_survival_24m: number | null;
   opportunity_tier: string;
@@ -377,6 +379,8 @@ export type OpportunitySection = {
   centroid_lon: number | null;
   risk_score: number;
   risk_percentile: number;
+  continuity_zone?: "section" | "barrio";
+  continuity_support?: number;
   expected_survival_12m: number | null;
   expected_survival_24m: number | null;
   opportunity_tier: string;

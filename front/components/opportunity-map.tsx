@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeSectionKey, resolveSectionForCoordinate } from "@/lib/section-location";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import MapView, { Layer, NavigationControl, Source, type MapLayerMouseEvent, type MapRef, type ViewState } from "react-map-gl/maplibre";
 
@@ -99,20 +100,6 @@ export function OpportunityMap({
       return null;
     }
 
-    // Prefer geometric containment when a manual point is active (address search / free click).
-    if (manualSelection) {
-      const matchedFeature = sections.features.find((feature) =>
-        doesFeatureContainCoordinate(feature, manualSelection.lng, manualSelection.lat)
-      );
-
-      if (matchedFeature) {
-        return {
-          type: "FeatureCollection",
-          features: [matchedFeature]
-        } as OpportunitySectionFeatureCollection;
-      }
-    }
-
     if (!normalizedSelectedSectionKey) {
       return null;
     }
@@ -129,7 +116,7 @@ export function OpportunityMap({
       type: "FeatureCollection",
       features: selectedFeatures
     } as OpportunitySectionFeatureCollection;
-  }, [manualSelection, normalizedSelectedSectionKey, sections]);
+  }, [normalizedSelectedSectionKey, sections]);
 
   useEffect(() => {
     if (!manualSelection || !mapRef.current) {
@@ -267,17 +254,8 @@ export function OpportunityMap({
       }
     }
 
-    const sectionFeature = features.find((feature) => feature.layer.id === SECTION_FILL_LAYER_ID);
-    if (!sectionFeature) {
-      return;
-    }
-
-    const sectionKey = normalizeSectionKey(sectionFeature.properties?.section_key);
-    if (!sectionKey) {
-      return;
-    }
-
-    const section = sectionsByKey.get(sectionKey);
+    if (!sections) return;
+    const section = resolveSectionForCoordinate(sections, event.lngLat.lng, event.lngLat.lat, sectionsByKey);
     if (!section) {
       return;
     }
@@ -460,7 +438,7 @@ export function OpportunityMap({
           </div>
           <div className="tooltip-grid">
             <div className="tooltip-item">
-              <span className="tooltip-label">Superv. 24m</span>
+              <span className="tooltip-label">Continuidad 24m</span>
               <strong className="tooltip-value">{formatTooltipPercent(getPointSurvival(tooltip.point))}</strong>
             </div>
             <div className="tooltip-item">
@@ -687,138 +665,6 @@ function quantile(sortedValues: number[], q: number) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
-}
-
-function normalizeSectionKey(value: unknown) {
-  if (typeof value !== "string" && typeof value !== "number") {
-    return null;
-  }
-
-  const key = String(value).trim();
-  if (!key) {
-    return null;
-  }
-
-  if (/^\d+$/.test(key) && key.length < 5) {
-    return key.padStart(5, "0");
-  }
-
-  return key;
-}
-
-function doesFeatureContainCoordinate(
-  feature: OpportunitySectionFeatureCollection["features"][number],
-  lng: number,
-  lat: number,
-) {
-  const geometry = feature.geometry;
-  if (!geometry) {
-    return false;
-  }
-
-  if (geometry.type === "Polygon") {
-    return isPointInsidePolygonRings(lng, lat, geometry.coordinates as number[][][]);
-  }
-
-  if (geometry.type === "MultiPolygon") {
-    const polygons = geometry.coordinates as number[][][][];
-    for (const polygonRings of polygons) {
-      if (isPointInsidePolygonRings(lng, lat, polygonRings)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-function isPointInsidePolygonRings(lng: number, lat: number, polygonRings: number[][][]) {
-  if (!polygonRings || polygonRings.length === 0) {
-    return false;
-  }
-
-  const [outerRing, ...innerRings] = polygonRings;
-  if (!isPointInsideRing(lng, lat, outerRing)) {
-    return false;
-  }
-
-  for (const holeRing of innerRings) {
-    if (isPointInsideRing(lng, lat, holeRing)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function isPointInsideRing(lng: number, lat: number, ring: number[][]) {
-  if (!ring || ring.length < 3) {
-    return false;
-  }
-
-  let inside = false;
-
-  for (let index = 0, previousIndex = ring.length - 1; index < ring.length; previousIndex = index, index += 1) {
-    const currentVertex = ring[index];
-    const previousVertex = ring[previousIndex];
-
-    if (!currentVertex || !previousVertex || currentVertex.length < 2 || previousVertex.length < 2) {
-      continue;
-    }
-
-    const currentLng = currentVertex[0];
-    const currentLat = currentVertex[1];
-    const previousLng = previousVertex[0];
-    const previousLat = previousVertex[1];
-
-    if (isPointOnSegment(lng, lat, previousLng, previousLat, currentLng, currentLat)) {
-      return true;
-    }
-
-    const crossesRay = ((currentLat > lat) !== (previousLat > lat))
-      && (lng < ((previousLng - currentLng) * (lat - currentLat)) / ((previousLat - currentLat) || 1e-12) + currentLng);
-
-    if (crossesRay) {
-      inside = !inside;
-    }
-  }
-
-  return inside;
-}
-
-function isPointOnSegment(
-  pointLng: number,
-  pointLat: number,
-  startLng: number,
-  startLat: number,
-  endLng: number,
-  endLat: number,
-) {
-  const epsilon = 1e-10;
-  const deltaLng = endLng - startLng;
-  const deltaLat = endLat - startLat;
-  const segmentLengthSquared = (deltaLng ** 2) + (deltaLat ** 2);
-
-  if (segmentLengthSquared <= epsilon) {
-    const distanceSquared = ((pointLng - startLng) ** 2) + ((pointLat - startLat) ** 2);
-    return distanceSquared <= epsilon;
-  }
-
-  const crossProduct = ((pointLat - startLat) * deltaLng) - ((pointLng - startLng) * deltaLat);
-  if (Math.abs(crossProduct) > epsilon) {
-    return false;
-  }
-
-  const dotProduct = ((pointLng - startLng) * deltaLng) + ((pointLat - startLat) * deltaLat);
-  if (dotProduct < 0) {
-    return false;
-  }
-
-  if (dotProduct - segmentLengthSquared > epsilon) {
-    return false;
-  }
-
-  return true;
 }
 
 function formatTooltipPercent(value: number | null) {

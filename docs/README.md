@@ -1,24 +1,24 @@
-# Documentación
+# Datos y método
 
-Este directorio recoge la versión pública y ordenada de la documentación de Localízate.
+La [nota sobre continuidad comercial](modeling/continuidad-publicada.md) explica qué locales entran en el mapa, cómo se comparan las zonas y qué límites tiene el cálculo. Incluye las pruebas con tres periodos del censo y las instrucciones para repetirlas.
 
-## Lectura recomendada
+## Usar el mapa
 
-- [docs/project/project-overview.md](project/project-overview.md): resumen ejecutivo, alcance, arquitectura y estado actual.
-- [docs/product/product-overview.md](product/product-overview.md): funcionamiento de la web y vistas principales.
-- [docs/data/raw_data_inventory.md](data/raw_data_inventory.md): inventario y contratos de las fuentes base.
-- [docs/modeling/survival_canonical.md](modeling/survival_canonical.md): modelado principal de supervivencia.
-- [docs/reference/ACTIVITY_GLOSSARY.md](reference/ACTIVITY_GLOSSARY.md): glosario de categorías usadas en la interfaz.
+- [Recorrido por Histórico y Oportunidades](product/product-overview.md)
+- [Actividades y ejemplos de cada categoría](reference/ACTIVITY_GLOSSARY.md)
+- [Buscador por calle, número y letra](../workers/opportunity-geocode/README.md)
 
-## Estructura
+## Seguir el recorrido de los datos
 
-- `docs/product/`: decisiones de producto, UX y material funcional del frontend.
-- `docs/data/`: inventarios, perfiles de fuentes, geografía y paneles socioeconómicos.
-- `docs/modeling/`: ABT, validaciones, entrenamientos y resultados de modelado.
-- `docs/project/`: resumen ejecutivo, auditoría inicial, roadmap y evolución del proyecto.
-- `docs/reference/`: glosarios e inventarios de variables.
-- `docs/source-docs/`: PDFs y materiales fuente originales usados como referencia metodológica.
+1. [Inventario de fuentes](data/raw_data_inventory.md) y [documentación original de sus organismos](source-docs/README.md).
+2. [Cortes mensuales del censo](data/censo_snapshot_manifest.md) y [tratamiento de coordenadas](data/censo_geospatial.md).
+3. [Secciones censales](data/section_geography.md) y [panel de población y renta](data/section_socioeconomic_panel.md).
+4. [Cálculos de la web](modeling/continuidad-publicada.md) y [comprobaciones antes de publicar](../front/tests/section-location.test.mjs).
 
-## Criterio editorial
+## Para trabajar con el código
 
-La documentación de este repo está pensada para ser mostrable: explica el proyecto, sus decisiones y sus límites sin exponer credenciales, datos no públicos ni notas internas de operación que no aporten valor en una revisión externa.
+El [resumen técnico](project/project-overview.md) describe cómo se conectan la [preparación en Python](../back/README.md), la [aplicación web](../front/README.md) y el [servicio de direcciones](../workers/opportunity-geocode/README.md).
+
+## Archivo de investigación
+
+Los informes de [supervivencia](modeling/survival_canonical.md), [riesgos proporcionales](modeling/activity_survival_cox_ablation.md) y [validación temporal](modeling/activity_survival_rolling_backtest.md) conservan los experimentos previos con sus propios cortes de datos. Las cifras de las fichas actuales proceden del seguimiento por cohortes descrito en la nota metodológica.

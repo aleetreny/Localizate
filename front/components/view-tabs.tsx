@@ -16,7 +16,7 @@ export function ViewTabs() {
       {VIEWS.map((view) => {
         const isActive = pathname === view.href;
         return (
-          <Link className="view-switch-link" data-active={isActive} href={view.href} key={view.href}>
+          <Link aria-current={isActive ? "page" : undefined} className="view-switch-link" data-active={isActive} href={view.href} key={view.href}>
             {view.label}
           </Link>
         );

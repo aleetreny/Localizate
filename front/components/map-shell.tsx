@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -127,17 +127,12 @@ type ZoneCompositionHistoryIndex = {
 
 const HEX_COMPOSITION_YEAR_MIN = 2015;
 const HEX_COMPOSITION_YEAR_MAX = 2026;
-const MIN_UNSUPPORTED_BARRIO_LOCALES = 5;
-const MIN_UNSUPPORTED_DISTRICT_LOCALES = 10;
 const DISTRICT_COLOR_FLOOR_MIN = 4;
 const DISTRICT_COLOR_FLOOR_MAX = 24;
 const BARRIO_COLOR_FLOOR_MIN = 2;
 const BARRIO_COLOR_FLOOR_MAX = 16;
 const ZONE_COLOR_FLOOR_QUANTILE = 0.2;
 const ZONE_ACTIVITY_VISIBLE_LIMIT = 5;
-const ZONE_ACTIVITY_PRIOR_STRENGTH = 25;
-const ZONE_ACTIVITY_UNSUPPORTED_PENALTY = 0.03;
-const ZONE_ACTIVITY_DEFAULT_PRIOR_EVENT_RATE = 0.15;
 
 export function MapShell({ initialArtifacts, initialZoneBoundaries }: MapShellProps) {
   const [artifacts, setArtifacts] = useState(initialArtifacts ?? FALLBACK_MAP_ARTIFACTS);
@@ -831,7 +826,7 @@ export function MapShell({ initialArtifacts, initialZoneBoundaries }: MapShellPr
           <h1>Mapa de supervivencia comercial.</h1>
         </div>
 
-        <p className="lede sidebar-lede">Explora qué zonas sostienen mejor cada tipo de local en Madrid.</p>
+        <p className="lede sidebar-lede">Elige una actividad y compara cuántos locales seguían abiertos con esa actividad al cabo de dos años.</p>
 
         <div className="control-group">
           <span className="control-label" id="category-label">
@@ -898,7 +893,7 @@ export function MapShell({ initialArtifacts, initialZoneBoundaries }: MapShellPr
             <span className="value">{formatRelativeRiskIndex(activeStats.meanRelativeRisk)}</span>
           </div>
           <div className="stat-card">
-            <span className="label">Supervivencia media 24m</span>
+            <span className="label">Continuidad media 24m</span>
             <span className="value">{formatPercent(activeStats.meanSurvival, activeStats.units > 0 ? "Sin muestra" : "Sin datos")}</span>
           </div>
           <div className="stat-card">
@@ -1158,7 +1153,7 @@ export function MapShell({ initialArtifacts, initialZoneBoundaries }: MapShellPr
               <p>
                 {mapViewMode === "hex"
                   ? "Haz clic en el mapa para ver su posición en Madrid, su ranking por riesgo y la diferencia frente a la media de la categoría."
-                  : `Haz clic en el mapa para ver la ficha histórica del ${activeUnitLabelSingular}, su ranking en Madrid y el soporte real de la métrica.`}
+                  : `Haz clic en el mapa para ver la ficha histórica del ${activeUnitLabelSingular}, su puesto en Madrid y cuántos locales se han comparado.`}
               </p>
             </div>
           )}
@@ -1671,15 +1666,15 @@ function RelativeRiskExplainerBanner({ onClose }: { onClose: () => void }) {
       </div>
       <div className="explain-banner-body">
         <p className="explain-banner-copy">
-          El ranking principal de Zonas destacadas usa el índice relativo 0-1 del modelo para ordenar barrios y distritos. Cuanto más bajo, mejor.
+          Destacamos hasta tres distritos y tres barrios con mayor continuidad ajustada para la actividad elegida. Solo entran las zonas con suficientes locales para aparecer en color.
         </p>
         <p className="explain-banner-copy">
-          Al entrar en un barrio o distrito, el ranking interno de categorías se ordena con un índice contextual más robusto (el mismo enfoque de Oportunidades), que combina tasa de eventos, tamaño de muestra y penalización por soporte débil. Ahí mostramos solo el puesto de cada categoría para evitar mezclar escalas numéricas distintas.
+          Dentro de cada zona ordenamos las actividades por su continuidad a dos años, ajustada hacia la media de esa actividad en Madrid. Verás solo las que alcanzan el mínimo de muestra.
         </p>
         <div className="explain-banner-example">
           <span className="explain-banner-example-label">Ejemplo</span>
           <p className="explain-banner-copy">
-            Si un barrio marca 0,40 y otro 0,70, el de 0,40 tiene menos riesgo. Si ves un 0,20, tiene todavía menos riesgo.
+            Un índice de 0,20 sitúa al barrio entre el 20 % con mayor continuidad ajustada. La ficha muestra el porcentaje de locales que se mantuvieron.
           </p>
         </div>
       </div>
@@ -1716,8 +1711,8 @@ function ZoneList({ districtZones, barrioZones, onSelectZone }: ZoneListProps) {
       <div className="zone-board-body">
         {rows.map((row) => (
           <div className="zone-row" key={`zone-row:${row.rank}`}>
-            <ZoneRankCard emptyLabel="Sin distrito suficiente" onSelectZone={onSelectZone} rank={row.rank} zone={row.district} />
-            <ZoneRankCard emptyLabel="Sin barrio suficiente" onSelectZone={onSelectZone} rank={row.rank} zone={row.barrio} />
+            <ZoneRankCard emptyLabel="Sin distrito suficiente" onSelectZone={onSelectZone} rank={row.district ? districtZones.findIndex((item) => item.avg_risk_percentile === row.district?.avg_risk_percentile) + 1 : row.rank} zone={row.district} />
+            <ZoneRankCard emptyLabel="Sin barrio suficiente" onSelectZone={onSelectZone} rank={row.barrio ? barrioZones.findIndex((item) => item.avg_risk_percentile === row.barrio?.avg_risk_percentile) + 1 : row.rank} zone={row.barrio} />
           </div>
         ))}
       </div>
@@ -1771,7 +1766,7 @@ function ZoneActivityExplainer({ insight, onClose }: { insight: ZoneActivityInsi
       </div>
       <div className="explain-banner-body">
         <p className="explain-banner-copy">
-          Ordenamos las macrocategorías de este {scopeLabel} por menor riesgo contextual, con el mismo criterio de Oportunidades: combinamos tasa de eventos, tamaño de muestra y una penalización suave cuando la evidencia local es débil.
+          Ordenamos las actividades por continuidad ajustada a dos años. Solo incluimos las que tienen al menos {scopeLabel === "distrito" ? 80 : 40} locales comparables en este {scopeLabel}.
         </p>
         <div className="metric-breakdown-list">
           {insight.items.map((item) => (
@@ -1852,21 +1847,6 @@ function formatSupport(support: number, total: number) {
   return `${formatCompact(support)} / ${formatCompact(total)}`;
 }
 
-function formatZoneConfidenceTier(value: string) {
-  if (value === "high") {
-    return "Alta";
-  }
-  if (value === "medium") {
-    return "Media";
-  }
-  if (value === "low") {
-    return "Baja";
-  }
-  if (value === "very_low") {
-    return "Muy baja";
-  }
-  return value;
-}
 
 function buildFallbackCategoryDefinition(categoryDesc: string) {
   return `Lectura agregada de la macrocategoría ${categoryDesc.toLowerCase()} sobre los locales históricos visibles en el mapa.`;
@@ -1960,25 +1940,7 @@ function computeWeightedMeanRiskIndex<T extends Pick<MapAggregateMetrics, "avg_r
 }
 
 function buildTopZones(zones: ZoneAggregate[], minLocalesForColor: number) {
-  if (zones.length === 0) {
-    return [];
-  }
-
-  const rankedColorable = sortZonesByRisk(zones.filter((item) => item.n_locales >= minLocalesForColor));
-  if (rankedColorable.length >= 3) {
-    return rankedColorable.slice(0, 3);
-  }
-
-  const fallbackMinLocales = zones[0].zone_level === "district"
-    ? MIN_UNSUPPORTED_DISTRICT_LOCALES
-    : MIN_UNSUPPORTED_BARRIO_LOCALES;
-  const fallbackFloor = Math.min(minLocalesForColor, fallbackMinLocales);
-  const rankedFallback = sortZonesByRisk(zones.filter((item) => item.n_locales >= fallbackFloor));
-  if (rankedFallback.length >= 3) {
-    return rankedFallback.slice(0, 3);
-  }
-
-  return sortZonesByRisk(zones).slice(0, 3);
+  return sortZonesByRisk(zones.filter((item) => item.n_locales >= minLocalesForColor)).slice(0, 3);
 }
 
 function buildZoneActivityInsight({
@@ -1993,23 +1955,17 @@ function buildZoneActivityInsight({
   horizon: Horizon;
 }): ZoneActivityInsight | null {
   const matchingZones = zonePool.filter(
-    (item) => item.zone_code === zone.zone_code && item.category_code !== "__all__" && !item.category_code.startsWith("__status_")
+    (item) => item.zone_code === zone.zone_code && item.supported_for_stats && item.category_code !== "__all__" && !item.category_code.startsWith("__status_")
   );
   if (matchingZones.length === 0) {
     return null;
   }
 
-  const priorEventRate = resolveZoneActivityPriorEventRate(matchingZones);
 
   const rankedActivities: ZoneActivityRankingRow[] = sortZoneActivitiesByOpportunityMethod(
     matchingZones.map((item) => {
       const eventRate = isFiniteNumber(item.event_rate) ? item.event_rate : null;
-      const activityRisk = computeZoneActivityContextualRisk({
-        eventRate,
-        nLocales: item.n_locales,
-        priorEventRate,
-        supportedForStats: item.supported_for_stats,
-      });
+      const activityRisk = getPrimaryRiskValue(item);
       return {
         globalRank: 0,
         categoryCode: item.category_code,
@@ -2046,38 +2002,6 @@ function buildZoneActivityInsight({
       rank: index + 1,
     })),
   };
-}
-
-function resolveZoneActivityPriorEventRate(zones: ZoneAggregate[]) {
-  const supportedRates = zones
-    .filter((item) => item.supported_for_stats)
-    .map((item) => item.event_rate)
-    .filter(isFiniteNumber);
-  const fallbackRates = zones.map((item) => item.event_rate).filter(isFiniteNumber);
-  const baseRates = supportedRates.length > 0 ? supportedRates : fallbackRates;
-  if (baseRates.length === 0) {
-    return ZONE_ACTIVITY_DEFAULT_PRIOR_EVENT_RATE;
-  }
-  return quantile([...baseRates].sort((left, right) => left - right), 0.5);
-}
-
-function computeZoneActivityContextualRisk({
-  eventRate,
-  nLocales,
-  priorEventRate,
-  supportedForStats,
-}: {
-  eventRate: number | null;
-  nLocales: number;
-  priorEventRate: number;
-  supportedForStats: boolean;
-}) {
-  const resolvedEventRate = clamp(eventRate ?? priorEventRate, 0, 1);
-  const resolvedSupport = Math.max(0, nLocales);
-  const shrunk = ((resolvedEventRate * resolvedSupport) + (priorEventRate * ZONE_ACTIVITY_PRIOR_STRENGTH))
-    / (resolvedSupport + ZONE_ACTIVITY_PRIOR_STRENGTH);
-  const withSupportPenalty = supportedForStats ? shrunk : shrunk + ZONE_ACTIVITY_UNSUPPORTED_PENALTY;
-  return clamp(withSupportPenalty, 0, 1);
 }
 
 function sortZoneActivitiesByOpportunityMethod(activities: ZoneActivityRankingRow[]) {
@@ -2120,7 +2044,7 @@ function buildZoneActivityInsightSummary(insight: ZoneActivityInsight) {
 function formatZoneActivityDetail(item: ZoneActivityRankingItem, horizon: Horizon) {
   const horizonLabel = formatHorizonShortLabel(horizon);
   const survivalLabel = formatPercent(item.survival, item.support > 0 ? "Sin datos" : "Sin muestra");
-  return `Superv. ${horizonLabel} ${survivalLabel} · ${formatCompact(item.nLocales)} locales`;
+  return `Continuidad ${horizonLabel} ${survivalLabel} · ${formatCompact(item.nLocales)} locales`;
 }
 
 function sortZonesByRisk(zones: ZoneAggregate[]) {
@@ -2147,7 +2071,7 @@ function buildZoneRanking(zones: ZoneAggregate[], detail: ZoneAggregate) {
     return null;
   }
 
-  return { rank: rankIndex + 1, total: sorted.length };
+  return { rank: sorted.findIndex((item) => item.avg_risk_percentile === detail.avg_risk_percentile) + 1, total: sorted.length };
 }
 
 function buildZoneMetrics({
@@ -2169,7 +2093,7 @@ function buildZoneMetrics({
   const unitLabel = detail.zone_level === "district" ? "distrito" : "barrio";
   const rankTopShare = detailRank ? formatHexTopShare(detailRank.rank, detailRank.total) : "-";
   const detailKey = `zone:${detail.zone_level}:${detail.zone_code}`;
-  const confidenceLabel = formatZoneConfidenceTier(detail.confidence_tier);
+  const confidenceLabel = detail.supported_for_stats ? "Suficiente" : "Reducida";
   const desiredOrder = [
     `${detailKey}:locales`,
     `${detailKey}:city-rank`,
@@ -2194,14 +2118,14 @@ function buildZoneMetrics({
       label: "Ranking Madrid",
       value: detailRank ? formatHexRank(detailRank.rank, detailRank.total) : "-",
       summary: `Top dinámico actual: ${rankTopShare}. Sitúa este ${unitLabel} frente al resto de ${detail.zone_level === "district" ? "distritos" : "barrios"} visibles de Madrid en la categoría activa.`,
-      calculation: `Ordenamos todos los ${detail.zone_level === "district" ? "distritos" : "barrios"} visibles de esta categoría por menor riesgo medio. El puesto #1 es el que sale mejor en esa comparación.`,
+      calculation: `Ordenamos todos los ${detail.zone_level === "district" ? "distritos" : "barrios"} visibles de esta categoría por mayor continuidad ajustada. El puesto #1 es el que sale mejor en esa comparación.`,
     },
     {
       id: `${detailKey}:risk-percentile`,
       label: "Índice relativo 0-1",
       value: formatRelativeRiskIndex(detail.avg_risk_percentile),
       summary: `Es la lectura principal del mapa territorial. Cuanto más cerca de 0, mejor posición relativa tiene este ${unitLabel} dentro de la categoría activa.`,
-      calculation: `Convertimos el riesgo agregado del ${unitLabel} en un índice entre 0 y 1 comparándolo con el resto de ${detail.zone_level === "district" ? "distritos" : "barrios"} de la misma categoría en Madrid.`,
+      calculation: "El índice compara la continuidad ajustada a dos años con otras zonas de Madrid para la misma actividad. Con pocos casos damos más peso a la media municipal de esa actividad. Un índice bajo indica mayor continuidad.",
     },
     {
       id: `${detailKey}:vs-category`,
@@ -2215,31 +2139,31 @@ function buildZoneMetrics({
     },
     {
       id: `${detailKey}:survival:${horizon}`,
-      label: `Supervivencia ${horizonLabel}`,
+      label: `Continuidad ${horizonLabel}`,
       value: formatPercent(detailSurvival, detailSupport > 0 ? "Sin datos" : "Sin muestra"),
-      summary: `Muestra que parte de los locales comparables sigue activa en este ${unitLabel} al llegar a ${horizonLabel}.`,
-      calculation: `Tomamos los locales de esta categoría con observación suficiente en ${horizonLabel} y calculamos su supervivencia observada agregada en este ${unitLabel}.`,
+      summary: `Muestra qué parte de los locales comparables sigue activa en este ${unitLabel} al llegar a ${horizonLabel}.`,
+      calculation: "Partimos de locales abiertos en marzo de 2024. Comprobamos si seguían abiertos con la misma categoría en marzo de 2025 y, para dos años, también en marzo de 2026. Omitimos los casos sin resultado conocido.",
     },
     {
       id: `${detailKey}:support:${horizon}`,
-      label: `Soporte ${horizonLabel}`,
+      label: `Muestra ${horizonLabel}`,
       value: formatSupport(detailSupport, detail.n_locales),
       summary: `Te dice cuántos locales sostienen de verdad la métrica frente al total visible en este ${unitLabel}.`,
-      calculation: `El numerador cuenta los locales con observacion valida en ${horizonLabel}; el denominador es el total de locales agregados del ${unitLabel}.`,
+      calculation: "Contamos solo los locales que permiten comprobar la continuidad. Con pocos casos el porcentaje puede cambiar mucho.",
     },
     {
       id: `${detailKey}:event-rate`,
-      label: "Rotación histórica",
+      label: "Cambio o cierre a 24 meses",
       value: formatPercent(detail.event_rate, "Sin muestra"),
       summary: `Mide qué porcentaje de locales de esta categoría registra cierres o cambios de actividad dentro de este ${unitLabel}.`,
-      calculation: `Calculamos los eventos observados divididos por los locales históricos agregados del ${unitLabel}. Cuanto más alto, mayor rotación comercial observada.`,
+      calculation: `Dividimos el número de locales que dejaron de figurar abiertos con la misma actividad en alguna de las dos revisiones entre los locales con seguimiento del ${unitLabel}.`,
     },
     {
       id: `${detailKey}:confidence`,
-      label: "Confianza histórica",
+      label: "Tamaño de la muestra",
       value: confidenceLabel,
-      summary: `Te indica cuánta base histórica sostiene la lectura de este ${unitLabel}; sirve para separar señales robustas de lecturas más finas o frágiles.`,
-      calculation: "La asignamos a partir del número de locales y eventos históricos disponibles en la unidad. Distritos y barrios usan umbrales distintos según su escala.",
+      summary: `Indica si la muestra de este ${unitLabel} alcanza el mínimo fijado para comparar actividades.`,
+      calculation: "Un barrio alcanza el mínimo con 40 locales y un distrito con 80. Esta etiqueta indica el tamaño de la muestra, no la certeza de un pronóstico.",
     },
   ].sort((left, right) => desiredOrder.indexOf(left.id) - desiredOrder.indexOf(right.id));
 }
@@ -2284,14 +2208,14 @@ function buildHexMetrics({
       label: "Ranking Madrid",
       value: detailRank ? formatHexRank(detailRank.rank, detailRank.total) : "-",
       summary: `Top dinámico actual: ${rankTopShare}. Te dice en qué puesto queda este hexágono dentro de Madrid para la categoría activa cuando ordenas de menor a mayor riesgo.`,
-      calculation: "Ordenamos todos los hexágonos visibles de esta categoría por riesgo medio. El puesto #1 es el que sale mejor en esa comparación."
+      calculation: "Ordenamos todos los hexágonos visibles de esta categoría por mayor continuidad ajustada. El puesto #1 es el que sale mejor en esa comparación."
     },
     {
       id: `hex:${detail.h3_cell}:risk-percentile`,
       label: "Índice relativo 0-1",
       value: formatRelativeRiskIndex(detail.avg_risk_percentile),
       summary: "Es la lectura principal del mapa. Cuanto más cerca de 0, mejor posición relativa tiene esta zona dentro de la categoría activa.",
-      calculation: "Convertimos el riesgo del hexágono en un índice entre 0 y 1 comparándolo con el resto de hexágonos de la misma categoría en Madrid. Los valores bajos salen mejor; los altos, peor."
+      calculation: "El índice compara la continuidad ajustada a dos años con otras zonas de Madrid para la misma actividad. Con pocos casos damos más peso a la media municipal de esa actividad. Un índice bajo indica mayor continuidad.",
     },
     {
       id: `hex:${detail.h3_cell}:vs-category`,
@@ -2302,17 +2226,17 @@ function buildHexMetrics({
     },
     {
       id: `hex:${detail.h3_cell}:survival:${horizon}`,
-      label: `Supervivencia ${horizonLabel}`,
+      label: `Continuidad ${horizonLabel}`,
       value: formatPercent(detailSurvival, detailSupport > 0 ? "Sin datos" : "Sin muestra"),
       summary: `Muestra qué parte de los locales comparables sigue activa en este hexágono al llegar a ${horizonLabel}.`,
-      calculation: `Tomamos los locales de esta categoría con observación suficiente en ${horizonLabel} y calculamos su supervivencia observada agregada en este hexágono.`
+      calculation: "Partimos de locales abiertos en marzo de 2024. Comprobamos si seguían abiertos con la misma categoría en marzo de 2025 y, para dos años, también en marzo de 2026. Omitimos los casos sin resultado conocido.",
     },
     {
       id: `hex:${detail.h3_cell}:support:${horizon}`,
-      label: `Soporte ${horizonLabel}`,
+      label: `Muestra ${horizonLabel}`,
       value: formatSupport(detailSupport, detail.n_locales),
       summary: "Te dice cuántos locales sostienen de verdad la métrica frente al total visible en el hexágono.",
-      calculation: `El numerador cuenta los locales con observación válida en ${horizonLabel}; el denominador es el total de locales agregados del hexágono.`
+      calculation: "Contamos solo los locales que permiten comprobar la continuidad. Con pocos casos el porcentaje puede cambiar mucho.",
     },
     {
       id: `hex:${detail.h3_cell}:barrio-name`,
@@ -2339,7 +2263,7 @@ function buildMetricWhyUsefulLegacy(metric: MetricDefinition) {
     return "Te ayuda a priorizar rápido: con una sola cifra ves si este hexágono está entre los mejores o peores de la categoría activa dentro de Madrid.";
   }
   if (metric.id.endsWith(":risk-percentile")) {
-    return "Es la lectura más fácil de comparar entre zonas: 0,10 se entiende enseguida como mejor posición relativa que 0,70 sin tener que entrar en la puntuación técnica del modelo.";
+    return "Para la misma actividad, una zona con índice 0,10 tuvo mayor continuidad ajustada que otra con 0,70.";
   }
   if (metric.id.endsWith(":vs-category")) {
     return "Te da una lectura relativa inmediata: ves si el riesgo de este hexágono está por encima o por debajo del nivel medio de su categoría en Madrid.";
@@ -2370,7 +2294,7 @@ function buildMetricExampleLegacy(metric: MetricDefinition) {
     return "Ejemplo: -0,08 pts significa que el índice del hexágono está por debajo de la media (mejor posición relativa de riesgo).";
   }
   if (metric.id.includes(":support:")) {
-    return "Ejemplo: 18 / 26 quiere decir que 18 locales del total de 26 tienen observación válida para ese horizonte.";
+    return "Si la muestra es de 20 locales, un solo cambio mueve la continuidad observada cinco puntos porcentuales.";
   }
   return null;
 }
@@ -2384,7 +2308,7 @@ function buildMetricWhyUseful(metric: MetricDefinition) {
     return `Te ayuda a priorizar rápido: con una sola cifra ves si este ${unitLabel} está entre los mejores o peores de la categoría activa dentro de Madrid.`;
   }
   if (metric.id.endsWith(":risk-percentile")) {
-    return "Es la lectura más fácil de comparar entre zonas: 0,10 se entiende enseguida como mejor posición relativa que 0,70 sin tener que entrar en la puntuación técnica del modelo.";
+    return "Para la misma actividad, una zona con índice 0,10 tuvo mayor continuidad ajustada que otra con 0,70.";
   }
   if (metric.id.endsWith(":vs-category")) {
     return `Te da una lectura relativa inmediata: ves si el riesgo de este ${unitLabel} está por encima o por debajo del nivel medio de su categoría en Madrid.`;
@@ -2396,7 +2320,7 @@ function buildMetricWhyUseful(metric: MetricDefinition) {
     return "Te protege de falsas certezas: una cifra buena con poco soporte vale menos que una lectura parecida con más base histórica.";
   }
   if (metric.id.endsWith(":event-rate")) {
-    return "Resume la rotación comercial de forma muy directa: cuánto porcentaje de locales termina cerrando o cambiando de actividad en esta zona.";
+    return "Permite ver qué parte de la muestra dejó de figurar abierta con la misma actividad en al menos una de las dos revisiones.";
   }
   if (metric.id.endsWith(":confidence")) {
     return "Te recuerda cuánta evidencia real hay detrás de la lectura. Es clave cuando comparas zonas pequeñas o categorías con poca historia.";
@@ -2422,13 +2346,13 @@ function buildMetricExample(metric: MetricDefinition) {
     return `Ejemplo: -0,08 pts significa que el índice de esta ${unitLabel} está por debajo de la media, con una mejor posición relativa de riesgo.`;
   }
   if (metric.id.includes(":support:")) {
-    return "Ejemplo: 18 / 26 quiere decir que 18 locales del total de 26 tienen observacion valida para ese horizonte.";
+    return "Si la muestra es de 20 locales, un solo cambio mueve la continuidad observada cinco puntos porcentuales.";
   }
   if (metric.id.endsWith(":event-rate")) {
     return "Ejemplo: 22% implica que, históricamente, unos 22 de cada 100 locales comparables acabaron cerrando o cambiando de actividad.";
   }
   if (metric.id.endsWith(":confidence")) {
-    return "Ejemplo: confianza media significa que la unidad ya tiene cierta base histórica, pero todavía conviene leerla junto con soporte y volumen.";
+    return "Un barrio con 45 locales supera el mínimo de 40. Un distrito con esos mismos 45 locales queda por debajo de su mínimo de 80.";
   }
   return null;
 }
@@ -2454,7 +2378,7 @@ function buildHexRanking(hexes: HexAggregate[], detail: HexAggregate, _horizon: 
     return null;
   }
 
-  return { rank: rankIndex + 1, total: sorted.length };
+  return { rank: sorted.findIndex((item) => item.avg_risk_percentile === detail.avg_risk_percentile) + 1, total: sorted.length };
 }
 
 function buildHexCategoryComposition(
@@ -2986,15 +2910,15 @@ function buildGlobalSupportNote({
 
   if (mapViewMode === "hex") {
     return unitsWithSupport > 0
-      ? "El color del mapa usa el índice relativo 0-1. La supervivencia media se presenta en un horizonte de 24 meses para facilitar la comparación."
-      : "El color del mapa usa el índice relativo 0-1. La supervivencia media queda fijada en 24 meses, pero ahora mismo no hay muestra suficiente para resumirla.";
+      ? "Un índice bajo indica mayor continuidad ajustada. Los hexágonos pequeños pueden contener muy pocos locales. Comprueba la muestra de la ficha."
+      : "Faltan locales comparables para calcular la continuidad a dos años.";
   }
 
   if (unitsWithSupport <= 0) {
     return `El color del mapa usa el índice relativo 0-1 y se activa desde ${formatCompact(zoneColorFloor)} locales por ${singularLabel}. La supervivencia media a 24 meses sale sin muestra en esta categoría.`;
   }
 
-  return `El color del mapa usa el índice relativo 0-1 y se activa desde ${formatCompact(zoneColorFloor)} locales por ${singularLabel}. La supervivencia media a 24 meses se calcula solo con unidades que sí tienen soporte real.`;
+  return `Un índice bajo indica mayor continuidad ajustada. El mapa colorea cada ${singularLabel} con al menos ${formatCompact(zoneColorFloor)} locales. La media incluye todos los casos observados.`;
 }
 
 function buildZoneColorThresholds(

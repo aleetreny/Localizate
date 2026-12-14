@@ -153,7 +153,7 @@ select {
 .sidebar h1 {
   margin: 0;
   font-family: var(--font-display), sans-serif;
-  font-size: clamp(2.1rem, 3.7vw, 3.15rem);
+  font-size: clamp(2.1rem, 3.4vw, 2.95rem);
   line-height: 0.98;
   letter-spacing: -0.06em;
   max-width: 100%;
@@ -580,6 +580,8 @@ select {
 }
 
 .stat-card {
+  display: flex;
+  flex-direction: column;
   border-radius: var(--radius-md);
   padding: 14px;
   background: rgba(255, 255, 255, 0.66);
@@ -593,9 +595,11 @@ select {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.08em;
+  text-wrap: balance;
 }
 
 .stat-card .value {
+  margin-top: auto;
   font-family: var(--font-display), sans-serif;
   font-size: 1.5rem;
   letter-spacing: -0.05em;
@@ -670,7 +674,8 @@ select {
 }
 
 .zone-board-footer-group {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -2477,7 +2482,7 @@ select {
 
   .about-project-trigger {
     position: fixed;
-    top: 24px;
+    top: 32px;
     right: 32px;
     z-index: 2;
     border: 1px solid rgba(23, 32, 38, 0.12);
@@ -2755,7 +2760,7 @@ select {
     z-index: 24;
     display: grid;
     gap: 10px;
-    padding: 12px;
+    padding: 12px 16px;
     border-radius: 22px;
     background: rgba(255, 252, 245, 0.94);
     box-shadow: 0 12px 30px rgba(26, 31, 35, 0.12);
@@ -2764,7 +2769,8 @@ select {
   .mobile-app-identity {
     display: grid;
     gap: 1px;
-    min-height: 34px;
+    min-height: 44px;
+    align-content: center;
     padding-right: 102px;
   }
 
@@ -3214,7 +3220,7 @@ select {
 
   .about-project-trigger {
     top: calc(max(8px, env(safe-area-inset-top)) + 12px);
-    right: calc(max(8px, env(safe-area-inset-right)) + 12px);
+    right: calc(max(8px, env(safe-area-inset-right)) + 16px);
     z-index: 30;
     min-height: 44px;
     padding: 9px 12px;
@@ -3369,4 +3375,18 @@ select {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.about-project-section a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.project-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 0.94rem;
+  font-weight: 700;
 }

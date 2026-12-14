@@ -39,3 +39,6 @@ ingestion_log.txt
 !front/public/data/opportunities/sections/geometry.geojson
 front/public/data/map/historical/hex-composition.manifest.json
 front/public/data/map/historical/hex-composition/
+
+front/public/data/map/historical/hex-composition.by-prefix.manifest.json
+front/public/data/map/historical/hex-composition-by-prefix/

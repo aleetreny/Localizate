@@ -1,70 +1,19 @@
-# Visión de producto
+# Cómo leer Localízate
 
-## Qué es Localízate
+## Histórico
 
-Localízate es una web de lectura comercial para Madrid que combina datos históricos, contexto urbano y modelado de supervivencia para ayudar a explorar el mercado y evaluar ubicaciones concretas.
+En [Histórico](https://localizate.pages.dev/), elige un tipo de negocio y pasa de distrito a barrio o a hexágono. Las tres vistas usan las mismas fechas. Los hexágonos requieren además que el local tenga coordenadas válidas.
 
-## Vistas principales
+La **continuidad** cuenta cuántos locales siguieron abiertos con la misma actividad en las revisiones anuales. El **índice relativo** compara zonas después de ajustar los porcentajes por el tamaño de la muestra. Un valor bajo corresponde a una continuidad ajustada alta.
 
-### Histórico
+Abre una zona para consultar cuántos locales entran en el cálculo. En *Evolución histórica* puedes seguir la composición de la zona año a año desde 2015. El conjunto de locales de esa serie cambia cada año.
 
-- Explora el comportamiento del tejido comercial por categoría.
-- Permite leer Madrid por distrito, barrio y hexágono.
-- Resume ranking, supervivencia observada, índice relativo y comparativas territoriales.
+## Oportunidades
 
-### Oportunidades
+En [Oportunidades](https://localizate.pages.dev/oportunidades) puedes elegir un anuncio, pulsar un punto o escribir una dirección. Prueba con *Paseo de las Delicias 100*. El buscador consulta el número en el callejero municipal y comprueba a qué sección pertenece.
 
-- Parte de locales disponibles o de una dirección introducida manualmente.
-- Abre una ficha contextual por sección censal.
-- Combina riesgo esperado, benchmarks, actividades sugeridas y contexto socioeconómico y urbano.
+La posición de un anuncio puede ser aproximada. Confirma el lugar y el precio en la fuente original. Las comparaciones de precios se hacen por separado para venta y alquiler.
 
-## Stack del producto
+Las cifras de población y renta describen a los residentes de la zona. Las distancias al Metro y a los equipamientos parten de un punto representativo de la sección. Si hay pocos locales para calcular la continuidad, la ficha identifica la escala empleada.
 
-- `Next.js` App Router
-- `TypeScript`
-- `MapLibre GL`
-- `deck.gl`
-- artefactos estáticos generados offline desde el pipeline Python
-
-## Artefactos que consume la web
-
-- `front/public/data/map/shared.json`
-- `front/public/data/map/hex/{small,medium,large}.json`
-- `front/public/data/map/historical/{rankings,hex-composition}.json`
-- `front/public/data/map/zones/boundaries.json`
-- `front/public/data/opportunities/listings.json`
-- `front/public/data/opportunities/sections/index.json`
-- `front/public/data/opportunities/sections/geometry.geojson`
-
-## Arranque local
-
-### Regenerar artefactos
-
-```powershell
-$env:PYTHONPATH = "back/src"
-.venv\Scripts\python.exe back\scripts\build_frontend_map_artifacts.py
-.venv\Scripts\python.exe back\scripts\build_frontend_opportunity_artifacts.py
-```
-
-### Ejecutar frontend
-
-```powershell
-cd front
-npm install
-npm run dev
-```
-
-### Validar tipos y build
-
-```powershell
-cd front
-npm run typecheck
-npm run build
-```
-
-## Criterios de producto
-
-- La experiencia prioriza claridad visual y tiempos de carga bajos.
-- El frontend no debe recalcular analítica pesada en cliente.
-- Cuando una métrica no tiene soporte suficiente, la interfaz debe ser prudente y explicarlo.
-- Las vistas están pensadas como apoyo a la decisión, no como un sustituto del análisis comercial completo.
+[Definiciones, muestras y pruebas](../modeling/continuidad-publicada.md) · [Volver al índice](../README.md)

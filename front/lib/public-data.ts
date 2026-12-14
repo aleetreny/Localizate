@@ -14,14 +14,20 @@ import type {
   ZoneBoundaryArtifacts,
 } from "@/lib/types";
 
-export const MAP_SHARED_ARTIFACTS_PATH = resolvePublicAssetUrl("/data/map/shared.json");
+// These paths changed meaning when both maps adopted the same cohort.
+// Give them fresh cache keys even on browsers that retained the previous model.
+function continuityAsset(path: string) {
+  return resolvePublicAssetUrl(path + "?v=continuity-202603");
+}
+
+export const MAP_SHARED_ARTIFACTS_PATH = continuityAsset("/data/map/shared.json");
 export const MAP_HEX_ARTIFACTS_PATHS: Record<HexSize, string> = {
-  small: resolvePublicAssetUrl("/data/map/hex/small.json"),
-  medium: resolvePublicAssetUrl("/data/map/hex/medium.json"),
-  large: resolvePublicAssetUrl("/data/map/hex/large.json"),
+  small: continuityAsset("/data/map/hex/small.json"),
+  medium: continuityAsset("/data/map/hex/medium.json"),
+  large: continuityAsset("/data/map/hex/large.json"),
 };
-export const OPPORTUNITY_ARTIFACTS_PATH = resolvePublicAssetUrl("/data/opportunities/listings.json");
-export const OPPORTUNITY_SECTION_INDEX_PATH = resolvePublicAssetUrl("/data/opportunities/sections/index.json");
+export const OPPORTUNITY_ARTIFACTS_PATH = continuityAsset("/data/opportunities/listings.json");
+export const OPPORTUNITY_SECTION_INDEX_PATH = continuityAsset("/data/opportunities/sections/index.json");
 export const HISTORICAL_RANKING_ARTIFACTS_PATH = resolvePublicAssetUrl("/data/map/historical/rankings.json");
 export const HEX_COMPOSITION_HISTORY_ARTIFACTS_PATH = resolvePublicAssetUrl("/data/map/historical/hex-composition.json");
 export const HEX_COMPOSITION_HISTORY_MANIFEST_PATH = resolvePublicAssetUrl("/data/map/historical/hex-composition.manifest.json");
@@ -267,9 +273,9 @@ export function loadOpportunityArtifactsFromPublic() {
     return fetchPublicJson(OPPORTUNITY_ARTIFACTS_PATH, FALLBACK_OPPORTUNITY_ARTIFACTS).then(normalizePublicOpportunityArtifacts);
   }
 
-  opportunityArtifactsPromise ??= fetchPublicJson(OPPORTUNITY_ARTIFACTS_PATH, FALLBACK_OPPORTUNITY_ARTIFACTS).then(
-    normalizePublicOpportunityArtifacts,
-  );
+  opportunityArtifactsPromise ??= fetchPublicJson(OPPORTUNITY_ARTIFACTS_PATH, FALLBACK_OPPORTUNITY_ARTIFACTS)
+    .then(normalizePublicOpportunityArtifacts)
+    .finally(() => { opportunityArtifactsPromise = null; });
   return opportunityArtifactsPromise;
 }
 
@@ -349,7 +355,9 @@ export function loadZoneBoundariesFromPublic() {
 
 async function fetchPublicJson<T>(path: string, fallback: T): Promise<T> {
   try {
-    const response = await fetch(path, { cache: IS_PRODUCTION ? "force-cache" : "no-store" });
+    const response = await fetch(path, {
+      cache: path === OPPORTUNITY_ARTIFACTS_PATH ? "no-cache" : IS_PRODUCTION ? "force-cache" : "no-store",
+    });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
